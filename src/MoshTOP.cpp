@@ -147,7 +147,6 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     const mosh::Source source = (mosh::Source)std::clamp(inputs->getParInt("Preview"), 0, 1);
     const bool bypass = inputs->getParInt("Bypass") != 0;
-    const bool custom = inputs->getParInt("Resmode") != 0;
     const bool cabac  = inputs->getParInt("Entropy") == 0;
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
 

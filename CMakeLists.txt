@@ -114,7 +114,8 @@ set_target_properties(mosh_param_test PROPERTIES
     CUDA_RUNTIME_LIBRARY Static)
 set_property(TARGET mosh_param_test PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-target_compile_definitions(mosh_param_test PRIVATE NDEBUG WIN32_LEAN_AND_MEAN)
+target_compile_definitions(mosh_param_test PRIVATE NDEBUG WIN32_LEAN_AND_MEAN
+    MOSH_GLUE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/MoshTOP.cpp")
 target_compile_options(mosh_param_test PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>

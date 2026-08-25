@@ -215,6 +215,49 @@ int main()
     for (const auto& p : mgr.pars)
         if (p.name == "Encodescale") scaleOk = (p.menu.size() == 5);
     check(scaleOk, "Encode Scale offers five powers of two");
+    // Every getPar("Name") in the glue must have a matching append. A read with no
+    // parameter behind it stays silent until TouchDesigner logs "Cannot find parameter
+    // named" at runtime, which no build or hash check can see.
+#ifdef MOSH_GLUE_SOURCE
+    {
+        FILE* f = fopen(MOSH_GLUE_SOURCE, "rb");
+        check(f != nullptr, "the glue source is readable for the read/append cross-check");
+        if (f)
+        {
+            std::string src;
+            char chunk[4096];
+            size_t got = 0;
+            while ((got = fread(chunk, 1, sizeof(chunk), f)) > 0) src.append(chunk, got);
+            fclose(f);
+
+            std::vector<std::string> reads;
+            for (size_t i = src.find("getPar"); i != std::string::npos;
+                 i = src.find("getPar", i + 1))
+            {
+                const size_t q1 = src.find("\"", i);
+                if (q1 == std::string::npos || q1 > i + 40) continue;
+                const size_t q2 = src.find("\"", q1 + 1);
+                if (q2 == std::string::npos) continue;
+                reads.push_back(src.substr(q1 + 1, q2 - q1 - 1));
+            }
+
+            bool everyReadExists = true;
+            for (const std::string& r : reads)
+            {
+                bool found = false;
+                for (const auto& p : mgr.pars) if (p.name == r) { found = true; break; }
+                if (!found)
+                {
+                    printf("       glue reads %s but nothing appends it\n", r.c_str());
+                    everyReadExists = false;
+                }
+            }
+            printf("       cross-checked %d parameter reads in the glue\n", (int)reads.size());
+            check(everyReadExists, "every parameter the glue reads is actually appended");
+        }
+    }
+#endif
+
 
     printf("\n%s (%d failure%s)\n", failures ? "SETUPPARAMETERS IS BROKEN" : "SETUPPARAMETERS IS SOUND",
            failures, failures == 1 ? "" : "s");
