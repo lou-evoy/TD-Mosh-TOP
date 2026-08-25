@@ -154,6 +154,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool bypass = inputs->getParInt("Bypass") != 0;
     const bool cabac  = inputs->getParInt("Entropy") == 0;
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
+    const bool async  = inputs->getParInt("Threading") != 0;
 
     if (!myProbed && myCudaCtx)
     {
@@ -188,7 +189,8 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool wantPipeline = !bypass && encW > 0 && encH > 0 && myCudaCtx != nullptr;
     if (wantPipeline)
     {
-        const bool changed = !myEncoder.isOpen() || myOpenConfig.width != encW ||
+        myPipeline.setAsync(async);
+        const bool changed = !myPipeline.isOpen() || myOpenConfig.width != encW ||
                              myOpenConfig.height != encH || myOpenConfig.qp != qp ||
                              myOpenConfig.cabac != cabac;
         const bool sameFailure = myHaveFailed && myFailedConfig.width == encW &&
@@ -200,36 +202,27 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         {
             mosh::EncoderConfig cfg;
             cfg.width = encW; cfg.height = encH; cfg.qp = qp; cfg.cabac = cabac;
-            myPipelineReady = false;
-            myRing.clear();
-            myHeader.clear();
             const char* e = nullptr;
-            if (myEncoder.open(myCudaCtx, cfg, &e) &&
-                myEncoder.sequenceHeader(myHeader, &e) &&
-                myDecoder.open(myCudaCtx, encW, encH, &e))
+            if (myPipeline.open(myCudaCtx, cfg, &e))
             {
                 myOpenConfig = cfg;
                 myPipelineReady = true;
                 myHaveFailed = false;
-                myDecoder.submit(myHeader.data(), myHeader.size(), &e);
             }
             else
             {
                 myError = e ? e : "The encode pipeline could not start.";
-                myEncoder.close();
-                myDecoder.close();
-                // Remember it so a bad setting costs one failed open, not one per cook.
+                myPipeline.close();
+                myPipelineReady = false;
                 myFailedConfig = cfg;
                 myHaveFailed = true;
             }
         }
     }
-    else if (bypass && myEncoder.isOpen())
+    else if (bypass && myPipeline.isOpen())
     {
-        myEncoder.close();
-        myDecoder.close();
+        myPipeline.close();
         myPipelineReady = false;
-        myRing.clear();
     }
 
     if (clamped)
@@ -260,23 +253,33 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         (!bypass && source == mosh::Source::Input2 && myInput2Surface) ? myInput2Surface
                                                                       : myInput1Surface;
 
+    int outPitch = 0;
+    const uint8_t* decoded = myPipelineReady ? myPipeline.output(&outPitch) : nullptr;
+    bool staged = false;
+
     if (myPipelineReady)
     {
-        // Feed this frame in, and put out whatever the decoder produced last cook. That
-        // is one frame of latency, which is the floor for a real encode/decode round trip.
-        mosh::rgbaToNV12(chosen, myIn1W, myIn1H,
-                         myEncoder.inputBuffer(), myEncoder.inputPitch(), encW, encH,
-                         fmt, myStream, &cudaError);
-        if (myDecoder.frame())
-            mosh::nv12ToRGBA(myDecoder.frame(), myDecoder.framePitch(), encW, encH,
-                             myOutputSurface, info.textureDesc.width,
-                             info.textureDesc.height, fmt, myStream, &cudaError);
+        if (decoded)
+        {
+            mosh::nv12ToRGBA(decoded, outPitch, encW, encH, myOutputSurface,
+                             info.textureDesc.width, info.textureDesc.height,
+                             fmt, myStream, &cudaError);
+            myPipeline.outputRead(myStream);
+        }
         else
         {
             mosh::BlitParams bp;
             bp.width = info.textureDesc.width; bp.height = info.textureDesc.height;
             bp.fmt = fmt; bp.source = mosh::Source::Input1;
             mosh::blit(chosen, chosen, myOutputSurface, bp, myStream, &cudaError);
+        }
+
+        if (myPipeline.canStage() || !myPipeline.isAsync())
+        {
+            mosh::rgbaToNV12(chosen, myIn1W, myIn1H,
+                             myPipeline.stagingBuffer(), myPipeline.stagingPitch(),
+                             encW, encH, fmt, myStream, &cudaError);
+            staged = true;
         }
     }
     else
@@ -291,33 +294,19 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     myContext->endCUDAOperations(nullptr);
 
-    // Everything below blocks, so it has to stay outside the bracket: those are
-    // GPU-to-GPU semaphores and the cook thread must not wait inside them.
-    if (myPipelineReady)
+    // Outside the bracket: Sync runs the codec here and waits for it, Async hands it to
+    // the worker and returns. Either way it must not happen inside begin/endCUDAOperations,
+    // which is a GPU-to-GPU semaphore the cook thread must never wait on.
+    if (myPipelineReady && staged)
     {
-        using Clk = std::chrono::steady_clock;
-        const auto t0 = Clk::now();
-        cudaStreamSynchronize(myStream);
-
         const char* e = nullptr;
-        if (myEncoder.encode(false, myBits, &e) && !myBits.empty())
-        {
-            mosh::splitAnnexB(myBits.data(), myBits.size(), 0, myCookCount, myNals);
-            myRing.push(std::move(myNals));
-            myNals.clear();
-            if (!myDecoder.submit(myBits.data(), myBits.size(), &e) && !myError)
-                myError = e;
-        }
-        else if (e && !myError)
-        {
-            myError = e;
-        }
-        const auto t1 = Clk::now();
-        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        myPipelineMs = (myPipelineMs == 0.0) ? ms : (myPipelineMs * 0.9 + ms * 0.1);
-        myFramesOut = myDecoder.framesDecoded();
-        myLatencyFrames = myDecoder.frame() ? 1 : 0;
+        myPipeline.submit(myStream, &e);
+        if (e && !myError) myError = e;
     }
+    myPipelineMs = myPipeline.stepMs();
+    myFramesOut = myPipeline.framesOut();
+    myLatencyFrames = (myPipeline.framesIn() > myPipeline.framesOut())
+                        ? (int32_t)(myPipeline.framesIn() - myPipeline.framesOut() + 1) : 1;
 }
 
 void
@@ -335,7 +324,7 @@ MoshTOP::getWarningString(OP_String* warning, void*)
 int32_t
 MoshTOP::getNumInfoCHOPChans(void*)
 {
-    return 14;
+    return 16;
 }
 
 void
@@ -353,10 +342,12 @@ MoshTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         case 7: chan->name->setString("pipeline_ms");    chan->value = (float)myPipelineMs; break;
         case 8: chan->name->setString("pipeline_fps");   chan->value = myPipelineMs > 0.0 ? (float)(1000.0 / myPipelineMs) : 0.0f; break;
         case 9: chan->name->setString("latency_frames"); chan->value = (float)myLatencyFrames; break;
-        case 10: chan->name->setString("buffer_frames"); chan->value = (float)myRing.frameCount(); break;
+        case 10: chan->name->setString("buffer_frames"); chan->value = (float)myPipeline.ringFrames(); break;
         case 11: chan->name->setString("encode_width");  chan->value = (float)myEncW; break;
         case 12: chan->name->setString("encode_height"); chan->value = (float)myEncH; break;
-        default: chan->name->setString("decode_errors"); chan->value = (float)myDecoder.errorCount(); break;
+        case 13: chan->name->setString("decode_errors"); chan->value = (float)myPipeline.decodeErrors(); break;
+        case 14: chan->name->setString("dropped_frames"); chan->value = (float)myPipeline.dropped(); break;
+        default: chan->name->setString("async");         chan->value = myPipeline.isAsync() ? 1.0f : 0.0f; break;
     }
 }
 

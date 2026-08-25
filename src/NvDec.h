@@ -28,6 +28,10 @@ public:
     // fails to decode counts an error and leaves the last good frame in place.
     bool submit(const uint8_t* data, size_t size, const char** outError);
 
+    // Where decoded frames land. Setting it lets the caller double-buffer without a
+    // second copy: the display callback writes straight into the slot it is given.
+    void setDestination(uint8_t* dst, int pitch);
+
     // Most recent decoded frame, NV12 in device memory, or null if nothing has decoded yet.
     const uint8_t* frame() const { return myFrame; }
     int  framePitch() const { return myPitch; }
@@ -42,6 +46,8 @@ private:
     static int CUDAAPI onDisplay(void* user, CUVIDPARSERDISPINFO* disp);
 
     bool ensureFrameBuffer();
+
+    bool     myOwnFrame = true;
 
     CUcontext        myCtx = nullptr;
     CUvideoparser    myParser = nullptr;

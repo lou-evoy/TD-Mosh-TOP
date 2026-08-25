@@ -39,6 +39,7 @@ set(MOSH_SOURCES
     src/NvEnc.cpp
     src/NvDec.cpp
     src/NalRing.cpp
+    src/Pipeline.cpp
 )
 
 add_library(MoshTOP SHARED ${MOSH_SOURCES})

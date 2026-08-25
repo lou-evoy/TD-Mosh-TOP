@@ -33,7 +33,9 @@ void NvDec::close()
     if (myParser)  { cuvidDestroyVideoParser(myParser); myParser = nullptr; }
     if (myDecoder) { cuvidDestroyDecoder(myDecoder); myDecoder = nullptr; }
     if (myLock)    { cuvidCtxLockDestroy(myLock); myLock = nullptr; }
-    if (myFrame)   { cudaFree(myFrame); myFrame = nullptr; }
+    if (myFrame && myOwnFrame) cudaFree(myFrame);
+    myFrame = nullptr;
+    myOwnFrame = true;
     myPitch = 0;
     myWidth = myHeight = mySurfaceWidth = mySurfaceHeight = 0;
     myDecoded = myErrors = 0;
@@ -156,8 +158,17 @@ int CUDAAPI NvDec::onDisplay(void* user, CUVIDPARSERDISPINFO* disp)
     return 1;
 }
 
+void NvDec::setDestination(uint8_t* dst, int pitch)
+{
+    if (myOwnFrame && myFrame) cudaFree(myFrame);
+    myFrame = dst;
+    myPitch = pitch;
+    myOwnFrame = false;
+}
+
 bool NvDec::ensureFrameBuffer()
 {
+    if (!myOwnFrame) return myFrame != nullptr;
     if (myWidth <= 0 || myHeight <= 0) return false;
     const int pitch = (myWidth + 255) & ~255;
     if (myFrame && myPitch == pitch) return true;
