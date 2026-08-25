@@ -11,15 +11,18 @@ namespace mosh {
 // and testable in terms of what actually happens to the bitstream.
 struct MoshParams
 {
-    int   idrInterval  = 8;      // frames between attempted keyframes; 0 = only at start
-    float skip         = 0.0f;   // chance a scheduled keyframe is skipped; 1 = never refresh
-    float repeat       = 1.0f;   // times each P-frame is emitted; 1 = neutral
-    float motion       = 0.0f;   // 0 = motion from input 1, 1 = from input 2
-    float amount       = 1.0f;   // master, scales skip, repeat and motion back to clean
-    bool  forceRefresh = false;  // one shot: emit a keyframe now
+    // How many frames the reference is held before a fresh keyframe. Deterministic, not a
+    // probability: a probability makes a partial setting mean "occasionally reset the whole
+    // picture", which reads as periodic wipes rather than less effect.
+    int   holdFrames = 2;      // 0 = never refresh
+
+    float repeat = 1.0f;       // times each P-frame is emitted; 1 = neutral
+    float motion = 0.0f;       // fraction of each hold cycle that takes input 2's motion
+
+    bool  forceRefresh = false;
 
     uint32_t seed  = 0;
-    int64_t  frame = 0;          // TouchDesigner's frame, never a wall clock
+    int64_t  frame = 0;        // TouchDesigner's frame, never a wall clock
 };
 
 struct EmitReport
@@ -50,9 +53,8 @@ public:
     // following frame into a keyframe to kill.
     void noteIdrRequested(int64_t frame);
 
-    // True while any effect is actually changing the stream. Used to snap back: the frame
-    // the effects stop, a keyframe is forced so the picture recovers at once instead of
-    // waiting for the cadence to come round.
+    // True while any effect is actually changing the stream, so the frame it stops a
+    // keyframe can be forced and the picture recovers at once.
     static bool isActive(const MoshParams& p);
 
 private:

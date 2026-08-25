@@ -86,7 +86,7 @@ int main()
     check(dec.frame() != nullptr, "a frame decodes at quarter scale");
     if (!dec.frame()) return 1;
 
-    mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), encW, encH, sOut, W, H, fmt, 0, &err);
+    mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), encW, encH, sOut, W, H, 0, 1.0f, fmt, 0, &err);
     cudaStreamSynchronize(0);
 
     std::vector<uchar4> out((size_t)W * H);

@@ -156,7 +156,7 @@ int main()
 
     if (dec.frame())
     {
-        mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), W, H, dst.s, W, H, fmt, 0, &err);
+        mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), W, H, dst.s, W, H, 0, 1.0f, fmt, 0, &err);
         cudaStreamSynchronize(0);
 
         std::vector<uchar4> out((size_t)W * H);

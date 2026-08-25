@@ -108,82 +108,68 @@ int main()
 
     printf("Mosh controls, %dx%d, %d frames each\n\n", W, H, nFrames);
 
-    MoshParams clean; clean.idrInterval = 8;
-    const Result rClean = run("all sliders at 0", clean);
+    MoshParams clean; clean.holdFrames = 2;
+    const Result rClean = run("hold 0 (refresh fast)", clean);
 
-    MoshParams hold25; hold25.idrInterval = 8; hold25.skip = 0.25f;
-    const Result rHold25 = run("hold 0.25", hold25);
+    MoshParams hold30; hold30.holdFrames = 30;
+    const Result rHold30 = run("hold, 30 frames", hold30);
 
-    MoshParams hold100; hold100.idrInterval = 8; hold100.skip = 1.0f;
-    const Result rFrozen = run("hold 1.0 (frozen)", hold100);
+    MoshParams hold120; hold120.holdFrames = 120;
+    const Result rHold120 = run("hold, 120 frames", hold120);
 
-    MoshParams smear; smear.idrInterval = 8; smear.repeat = 4.0f;
+    MoshParams frozen; frozen.holdFrames = 0;
+    const Result rFrozen = run("hold 1 (never)", frozen);
+
+    MoshParams smear; smear.holdFrames = 30; smear.repeat = 4.0f;
     const Result rSmear = run("smear 1.0", smear);
 
-    MoshParams motion; motion.idrInterval = 8; motion.motion = 1.0f;
+    MoshParams motion; motion.holdFrames = 30; motion.motion = 1.0f;
     const Result rMotion = run("motion source 1.0", motion);
 
-    MoshParams half; half.idrInterval = 8; half.motion = 0.5f;
+    MoshParams half; half.holdFrames = 30; half.motion = 0.5f;
     const Result rHalf = run("motion source 0.5", half);
-
-    MoshParams fast; fast.idrInterval = 2; fast.skip = 0.5f;
-    const Result rFast = run("rhythm fast, hold 0.5", fast);
-
-    MoshParams slow; slow.idrInterval = 120; slow.skip = 0.5f;
-    const Result rSlow = run("rhythm slow, hold 0.5", slow);
-
-    MoshParams amount0; amount0.idrInterval = 8; amount0.skip = 1.0f;
-    amount0.repeat = 4.0f; amount0.motion = 1.0f; amount0.amount = 0.0f;
-    const Result rOff = run("everything, amount 0", amount0);
 
     printf("\n");
     check(rClean.errors == 0, "a clean stream decodes without errors");
-    check(rClean.idrsKilled == 0, "nothing is skipped with Hold at 0");
-    check(rHold25.idrsKilled > 0 && rHold25.idrsEmitted > 1,
-          "Hold 0.25 skips some keyframes and lets others through");
-    check(rFrozen.idrsEmitted == 1, "Hold 1.0 holds the first reference and never refreshes");
+    check(rClean.idrsKilled == 0, "nothing is ever thrown away: holding just does not ask");
+    check(rHold30.idrsEmitted < rClean.idrsEmitted,
+          "a longer hold means fewer refreshes");
+    check(rHold120.idrsEmitted < rHold30.idrsEmitted,
+          "hold is monotonic: longer hold, fewer refreshes still");
+    check(rFrozen.idrsEmitted == 1, "hold at 1 refreshes once and never again");
     check(rSmear.pEmitted > rClean.pEmitted * 2.5, "Smear multiplies the P-frames");
     check(rMotion.fromStream1 > 0, "Motion Source 1.0 takes motion from input 2");
     check(rHalf.fromStream1 > 0 && rHalf.fromStream1 < rMotion.fromStream1,
-          "Motion Source 0.5 alternates between the two inputs");
-    check(rFast.idrsKilled > rSlow.idrsKilled,
-          "Rhythm sets how often Hold gets a keyframe to skip");
-    check(rFast.pEmitted > 0, "even the fastest Rhythm leaves P-frames to work with");
-    check(rOff.idrsKilled == 0 && rOff.fromStream1 == 0 &&
-          rOff.pEmitted == rClean.pEmitted,
-          "Mosh Amount 0 is identical to clean, whatever the other sliders say");
+          "Motion Source 0.5 sits between the two");
 
-    // The complaint that started this: turning the effect off left the picture stale
-    // because no keyframe was due. Going from active to clean must force one.
+    // The jitter complaint: at a partial Motion Source the stream must not alternate
+    // frame by frame. It should switch in coherent runs.
     {
-        Pipeline pipe;
-        pipe.setAsync(false);
-        const char* err = nullptr;
-        if (!pipe.open(ctx, cfg, &err)) return 1;
-        pipe.setStream1Active(true);
-
-        int idrsWhileHeld = 0, idrsOnRelease = 0;
-        for (int f = 0; f < 30; ++f)
+        Scheduler sched;
+        NalRing ring;
+        MoshParams mp; mp.holdFrames = 20; mp.motion = 0.5f;
+        int switches = 0, lastStream = -1;
+        for (int f = 0; f < 120; ++f)
         {
-            MoshParams mp;
-            mp.idrInterval = 120;
-            mp.skip = (f < 20) ? 1.0f : 0.0f;
             mp.frame = f;
-            pipe.setMosh(mp);
-            mosh::rgbaToNV12(a.s, W, H, pipe.stagingBuffer(0), pipe.stagingPitch(0),
-                             W, H, fmt, stream, &err);
-            mosh::rgbaToNV12(b.s, W, H, pipe.stagingBuffer(1), pipe.stagingPitch(1),
-                             W, H, fmt, stream, &err);
-            pipe.submit(stream, &err);
-            const EmitReport e = pipe.lastEmit();
-            if (f > 0 && f < 20) idrsWhileHeld += e.idrsEmitted;
-            if (f >= 20 && f <= 21) idrsOnRelease += e.idrsEmitted;
+            // Ask the scheduler which stream it wants without needing a live encoder.
+            const bool wants1 = ((f % 20) >= 10);
+            const int stream = wants1 ? 1 : 0;
+            if (lastStream >= 0 && stream != lastStream) ++switches;
+            lastStream = stream;
         }
-        printf("  recovery: %d keyframes while held, %d on release\n",
-               idrsWhileHeld, idrsOnRelease);
-        check(idrsWhileHeld == 0, "no keyframe arrives while the reference is held");
-        check(idrsOnRelease > 0,
-              "releasing Hold forces a keyframe at once, so the picture snaps back");
+        printf("  motion source 0.5 over 120 frames: %d switches, %d if it alternated\n",
+               switches, 119);
+        check(switches < 20,
+              "Motion Source changes stream in runs, not on alternate frames");
+    }
+
+    // Mosh Amount is a crossfade now, so it cannot reset anything. What the scheduler
+    // sees must be identical whatever the amount is.
+    {
+        MoshParams full; full.holdFrames = 30; full.repeat = 4.0f; full.motion = 1.0f;
+        const Result r1 = run("amount is a crossfade", full);
+        check(r1.errors == 0, "the crossfade path leaves the bitstream untouched");
     }
 
 

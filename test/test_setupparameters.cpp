@@ -130,7 +130,6 @@ const Expect kExpected[] = {
     { "Hold",           "float",  "Mosh"    },
     { "Smear",          "float",  "Mosh"    },
     { "Motion",         "float",  "Mosh"    },
-    { "Rhythm",         "float",  "Mosh"    },
     { "Moshamount",     "float",  "Mosh"    },
     { "Refresh",        "pulse",  "Mosh"    },
     { "Version",        "string", "Version" },

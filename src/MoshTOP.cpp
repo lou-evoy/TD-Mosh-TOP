@@ -157,29 +157,19 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool async  = inputs->getParInt("Threading") != 0;
 
     mosh::MoshParams mp;
-    // Sliders map onto what actually happens to the bitstream. Every one of them is
-    // clean at 0, so the node passes through at its defaults and any single slider
-    // shows its own effect straight away.
+    // Every slider is clean at 0 and continuous: no probabilities, so a partial value
+    // means less effect rather than an occasional full reset.
     const double hold   = std::clamp(inputs->getParDouble("Hold"), 0.0, 1.0);
     const double smear  = std::clamp(inputs->getParDouble("Smear"), 0.0, 1.0);
-    const double rhythm = std::clamp(inputs->getParDouble("Rhythm"), 0.0, 1.0);
+    const float  amount = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
 
-    // Hold is the chance a scheduled keyframe is skipped, so 1 holds the reference for
-    // ever, which is what Freeze Reference used to be, and anything between gives
-    // irregular bursts, which is what Kill I-Frames used to be.
-    mp.skip   = (float)hold;
+    // Hold is how long the reference persists: two frames at 0, growing smoothly, and
+    // never refreshing at 1. One dial for the whole axis that Rhythm used to share.
+    if (hold >= 0.999) mp.holdFrames = 0;
+    else               mp.holdFrames = 2 + (int)(hold * hold * 238.0 + 0.5);
+
     mp.repeat = 1.0f + (float)(smear * 3.0);
     mp.motion = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
-    mp.amount = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
-
-    // Rhythm is how often a keyframe is attempted, which sets how often Hold gets a
-    // chance to skip one, so it reads as the pulse rate of the glitch. It never reaches
-    // never: the picture can always recover.
-    const double inv = 1.0 - rhythm;
-    // Never faster than every other frame: at every frame there are no P-frames left
-    // between keyframes, so Hold would drop whole frames instead of smearing them.
-    mp.idrInterval = 2 + (int)(inv * inv * 118.0 + 0.5);
-
     mp.forceRefresh = inputs->getParInt("Refresh") != 0;
     mp.frame = myCookCount;
     mp.seed  = 0x5eed1234u;
@@ -284,7 +274,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         {
             mosh::nv12ToRGBA(decoded, outPitch, encW, encH, myOutputSurface,
                              info.textureDesc.width, info.textureDesc.height,
-                             fmt, myStream, &cudaError);
+                             chosen, amount, fmt, myStream, &cudaError);
             myPipeline.outputRead(myStream);
         }
         else
@@ -493,16 +483,6 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.label = "Motion Source";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Rhythm");
-        np.label = "Rhythm";
-        np.page  = moshPage;
-        np.defaultValues[0] = 0.5;
         np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
         np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
         np.clampMins[0] = true;  np.clampMaxes[0] = true;
