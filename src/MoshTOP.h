@@ -1,0 +1,46 @@
+#ifndef MOSH_TOP_H
+#define MOSH_TOP_H
+
+#include "TOP_CPlusPlusBase.h"
+#include "cuda_runtime.h"
+#include "MoshCUDA.h"
+
+using namespace TD;
+
+class MoshTOP : public TOP_CPlusPlusBase
+{
+public:
+    MoshTOP(const OP_NodeInfo* info, TOP_Context* context);
+    virtual ~MoshTOP();
+
+    virtual void    getGeneralInfo(TOP_GeneralInfo*, const OP_Inputs*, void* reserved1) override;
+    virtual void    execute(TOP_Output*, const OP_Inputs*, void* reserved1) override;
+
+    virtual void    getErrorString(OP_String* error, void* reserved1) override;
+    virtual int32_t getNumInfoCHOPChans(void* reserved1) override;
+    virtual void    getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan,
+                                    void* reserved1) override;
+    virtual void    getInfoPopupString(OP_String* info, void* reserved1) override;
+    virtual void    inputConnectorLabel(int index, OP_InputLabel* inputLabel,
+                                        void* reserved1) override;
+
+    virtual void    setupParameters(OP_ParameterManager* manager, void* reserved1) override;
+
+private:
+    const OP_NodeInfo*  myNodeInfo;
+    TOP_Context*        myContext;
+    cudaStream_t        myStream;
+
+    cudaSurfaceObject_t myInput1Surface;
+    cudaSurfaceObject_t myInput2Surface;
+    cudaSurfaceObject_t myOutputSurface;
+
+    int32_t             myNumInputs;
+    int32_t             myIn1W, myIn1H;
+    int32_t             myIn2W, myIn2H;
+    int64_t             myCookCount;
+
+    const char*         myError;
+};
+
+#endif
