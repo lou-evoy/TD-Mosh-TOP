@@ -157,22 +157,32 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool async  = inputs->getParInt("Threading") != 0;
 
     mosh::MoshParams mp;
-    mp.idrInterval = std::clamp(inputs->getParInt("Idrinterval"), 0, 600);
-    mp.killI       = (float)std::clamp(inputs->getParDouble("Killi"), 0.0, 1.0);
-    mp.freezeRef   = inputs->getParInt("Freezeref") != 0;
-    mp.pRepeat     = (float)std::clamp(inputs->getParDouble("Prepeat"), 0.0, 8.0);
-    mp.transition  = inputs->getParInt("Transition") != 0;
-    mp.amount      = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
-    // Seeded from TouchDesigner's own frame so Sync mode stays reproducible.
-    mp.frame       = myCookCount;
-    mp.seed        = 0x5eed1234u;
+    // Sliders map onto what actually happens to the bitstream. Every one of them is
+    // clean at 0, so the node passes through at its defaults and any single slider
+    // shows its own effect straight away.
+    const double hold   = std::clamp(inputs->getParDouble("Hold"), 0.0, 1.0);
+    const double smear  = std::clamp(inputs->getParDouble("Smear"), 0.0, 1.0);
+    const double rhythm = std::clamp(inputs->getParDouble("Rhythm"), 0.0, 1.0);
 
-    if (!myProbed && myCudaCtx)
-    {
-        const char* pe = nullptr;
-        mosh::NvEnc::probe(myCudaCtx, myProbedCaps, &pe);
-        myProbed = true;
-    }
+    // Hold is the chance a scheduled keyframe is skipped, so 1 holds the reference for
+    // ever, which is what Freeze Reference used to be, and anything between gives
+    // irregular bursts, which is what Kill I-Frames used to be.
+    mp.skip   = (float)hold;
+    mp.repeat = 1.0f + (float)(smear * 3.0);
+    mp.motion = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
+    mp.amount = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
+
+    // Rhythm is how often a keyframe is attempted, which sets how often Hold gets a
+    // chance to skip one, so it reads as the pulse rate of the glitch. It never reaches
+    // never: the picture can always recover.
+    const double inv = 1.0 - rhythm;
+    // Never faster than every other frame: at every frame there are no P-frames left
+    // between keyframes, so Hold would drop whole frames instead of smearing them.
+    mp.idrInterval = 2 + (int)(inv * inv * 118.0 + 0.5);
+
+    mp.forceRefresh = inputs->getParInt("Refresh") != 0;
+    mp.frame = myCookCount;
+    mp.seed  = 0x5eed1234u;
 
     const int shift = std::clamp(inputs->getParInt("Encodescale"), 0, 4);
     int encW = myIn1W, encH = myIn1H;
@@ -459,18 +469,8 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     const char* moshPage = "Mosh";
     {
-        OP_NumericParameter np("Idrinterval");
-        np.label = "IDR Interval";
-        np.page  = moshPage;
-        np.defaultValues[0] = 0.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 600.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 120.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendInt(np));
-    }
-    {
-        OP_NumericParameter np("Killi");
-        np.label = "Kill I-Frames";
+        OP_NumericParameter np("Hold");
+        np.label = "Hold";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
         np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
@@ -479,28 +479,34 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendFloat(np));
     }
     {
-        OP_NumericParameter np("Freezeref");
-        np.label = "Freeze Reference";
+        OP_NumericParameter np("Smear");
+        np.label = "Smear";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
-        appended(manager->appendToggle(np));
-    }
-    {
-        OP_NumericParameter np("Prepeat");
-        np.label = "P-Frame Repeat";
-        np.page  = moshPage;
-        np.defaultValues[0] = 1.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 8.0;
-        np.minSliders[0] = 1.0;  np.maxSliders[0] = 4.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
         np.clampMins[0] = true;  np.clampMaxes[0] = true;
         appended(manager->appendFloat(np));
     }
     {
-        OP_NumericParameter np("Transition");
-        np.label = "Transition Mosh";
+        OP_NumericParameter np("Motion");
+        np.label = "Motion Source";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
-        appended(manager->appendToggle(np));
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+    {
+        OP_NumericParameter np("Rhythm");
+        np.label = "Rhythm";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.5;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
     }
     {
         OP_NumericParameter np("Moshamount");
@@ -511,6 +517,12 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
         np.clampMins[0] = true;  np.clampMaxes[0] = true;
         appended(manager->appendFloat(np));
+    }
+    {
+        OP_NumericParameter np("Refresh");
+        np.label = "Refresh";
+        np.page  = moshPage;
+        appended(manager->appendPulse(np));
     }
 
     {

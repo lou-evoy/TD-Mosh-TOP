@@ -7,24 +7,21 @@
 
 namespace mosh {
 
+// Engineering units. The node maps its sliders onto these so the policy stays readable
+// and testable in terms of what actually happens to the bitstream.
 struct MoshParams
 {
-    // How often the node forces a keyframe. Without a cadence there is only the one IDR
-    // at startup, so Kill I-frames would have nothing to kill after the first second.
-    int   idrInterval = 0;      // 0 = only at the very start
+    int   idrInterval  = 8;      // frames between attempted keyframes; 0 = only at start
+    float skip         = 0.0f;   // chance a scheduled keyframe is skipped; 1 = never refresh
+    float repeat       = 1.0f;   // times each P-frame is emitted; 1 = neutral
+    float motion       = 0.0f;   // 0 = motion from input 1, 1 = from input 2
+    float amount       = 1.0f;   // master, scales skip, repeat and motion back to clean
+    bool  forceRefresh = false;  // one shot: emit a keyframe now
 
-    float killI       = 0.0f;   // chance of dropping an IDR, so P-frames land on stale content
-    bool  freezeRef   = false;  // never emit another IDR: the reference stops updating
-    float pRepeat     = 1.0f;   // emit each P this many times; fractional accumulates
-    bool  transition  = false;  // reference from stream 0, motion from stream 1
-    float amount      = 1.0f;   // macro: scales the whole effect back toward clean
-
-    uint32_t seed     = 0;
-    int64_t  frame    = 0;      // TouchDesigner's frame, never a wall clock
+    uint32_t seed  = 0;
+    int64_t  frame = 0;          // TouchDesigner's frame, never a wall clock
 };
 
-// What the scheduler decided to do for one output frame, so the node can report it
-// and tests can assert on it without inspecting bytes.
 struct EmitReport
 {
     int  nalsEmitted = 0;
@@ -43,21 +40,27 @@ class Scheduler
 public:
     void reset();
 
-    // Appends the Annex B bytes to emit for this output frame.
     void plan(const NalRing& ring, const MoshParams& p,
               std::vector<uint8_t>& out, EmitReport* report);
 
     bool wantIDR(const MoshParams& p) const;
 
-    // Called when an IDR is actually asked of the encoder. The cadence has to advance on
-    // the request, not on the emit: if it advanced on the emit, killing one would leave
-    // the cadence due forever and every following frame would be an IDR to kill.
+    // The cadence has to advance when the keyframe is asked for, not when it is emitted.
+    // Advancing on the emit would leave a killed keyframe permanently due, turning every
+    // following frame into a keyframe to kill.
     void noteIdrRequested(int64_t frame);
+
+    // True while any effect is actually changing the stream. Used to snap back: the frame
+    // the effects stop, a keyframe is forced so the picture recovers at once instead of
+    // waiting for the cadence to come round.
+    static bool isActive(const MoshParams& p);
 
 private:
     double  myRepeatCredit = 0.0;
     int64_t myLastIdrFrame = -1;
     bool    mySeenFirstIdr = false;
+    bool    myWasActive = false;
+    mutable bool myRecoverPending = false;
 };
 
 uint32_t hashFrame(uint32_t seed, int64_t frame);

@@ -106,53 +106,86 @@ int main()
         return r;
     };
 
-    printf("Mosh effects, %dx%d, %d frames each\n\n", W, H, nFrames);
+    printf("Mosh controls, %dx%d, %d frames each\n\n", W, H, nFrames);
 
-    MoshParams clean;
-    const Result rClean = run("clean", clean);
+    MoshParams clean; clean.idrInterval = 8;
+    const Result rClean = run("all sliders at 0", clean);
 
-    MoshParams cadence; cadence.idrInterval = 10;
-    const Result rCadence = run("IDR every 10", cadence);
+    MoshParams hold25; hold25.idrInterval = 8; hold25.skip = 0.25f;
+    const Result rHold25 = run("hold 0.25", hold25);
 
-    MoshParams killAll; killAll.idrInterval = 10; killAll.killI = 1.0f;
-    const Result rKill = run("kill I-frames", killAll);
+    MoshParams hold100; hold100.idrInterval = 8; hold100.skip = 1.0f;
+    const Result rFrozen = run("hold 1.0 (frozen)", hold100);
 
-    MoshParams freeze; freeze.idrInterval = 10; freeze.freezeRef = true;
-    const Result rFreeze = run("freeze reference", freeze);
+    MoshParams smear; smear.idrInterval = 8; smear.repeat = 4.0f;
+    const Result rSmear = run("smear 1.0", smear);
 
-    MoshParams repeat2; repeat2.pRepeat = 2.0f;
-    const Result rRep = run("P repeat 2.0", repeat2);
+    MoshParams motion; motion.idrInterval = 8; motion.motion = 1.0f;
+    const Result rMotion = run("motion source 1.0", motion);
 
-    MoshParams repeat15; repeat15.pRepeat = 1.5f;
-    const Result rRep15 = run("P repeat 1.5", repeat15);
+    MoshParams half; half.idrInterval = 8; half.motion = 0.5f;
+    const Result rHalf = run("motion source 0.5", half);
 
-    MoshParams trans; trans.transition = true;
-    const Result rTrans = run("transition mosh", trans);
+    MoshParams fast; fast.idrInterval = 2; fast.skip = 0.5f;
+    const Result rFast = run("rhythm fast, hold 0.5", fast);
 
-    MoshParams off; off.idrInterval = 10; off.killI = 1.0f; off.pRepeat = 3.0f;
-    off.transition = true; off.amount = 0.0f;
-    const Result rOff = run("amount 0 (clean)", off);
+    MoshParams slow; slow.idrInterval = 120; slow.skip = 0.5f;
+    const Result rSlow = run("rhythm slow, hold 0.5", slow);
+
+    MoshParams amount0; amount0.idrInterval = 8; amount0.skip = 1.0f;
+    amount0.repeat = 4.0f; amount0.motion = 1.0f; amount0.amount = 0.0f;
+    const Result rOff = run("everything, amount 0", amount0);
 
     printf("\n");
     check(rClean.errors == 0, "a clean stream decodes without errors");
-    check(rClean.idrsEmitted == 1, "with no cadence there is one IDR for the whole run");
-    check(rCadence.idrsEmitted > 1, "an IDR interval really does force more keyframes");
-    check(rKill.idrsKilled > 0, "Kill I-Frames drops keyframes");
-    check(rKill.idrsEmitted < rCadence.idrsEmitted, "killing leaves fewer IDRs in the stream");
-    check(rKill.idrsKilled <= 8, "killing an IDR does not make the cadence fire every frame");
-    check(rKill.pEmitted > rClean.pEmitted * 0.8,
-          "the P-frames still flow, which is what lands them on stale content");
-    // Freeze suppresses the request rather than killing the result, so nothing is
-    // encoded only to be thrown away.
-    check(rFreeze.idrsEmitted == 1 && rFreeze.pEmitted == rClean.pEmitted,
-          "Freeze Reference emits one IDR and keeps the P-frames flowing");
-    check(rRep.pEmitted > rClean.pEmitted * 1.8, "P Repeat 2.0 roughly doubles the P-frames");
-    check(rRep15.pEmitted > rClean.pEmitted * 1.3 && rRep15.pEmitted < rRep.pEmitted,
-          "P Repeat 1.5 lands between clean and doubled");
-    check(rTrans.fromStream1 > 0, "Transition Mosh emits stream 2's slices");
-    check(rTrans.idrsEmitted <= 1, "Transition never emits stream 2's keyframe");
-    check(rOff.fromStream1 == 0 && rOff.idrsKilled == 0,
-          "Mosh Amount 0 returns everything to clean");
+    check(rClean.idrsKilled == 0, "nothing is skipped with Hold at 0");
+    check(rHold25.idrsKilled > 0 && rHold25.idrsEmitted > 1,
+          "Hold 0.25 skips some keyframes and lets others through");
+    check(rFrozen.idrsEmitted == 1, "Hold 1.0 holds the first reference and never refreshes");
+    check(rSmear.pEmitted > rClean.pEmitted * 2.5, "Smear multiplies the P-frames");
+    check(rMotion.fromStream1 > 0, "Motion Source 1.0 takes motion from input 2");
+    check(rHalf.fromStream1 > 0 && rHalf.fromStream1 < rMotion.fromStream1,
+          "Motion Source 0.5 alternates between the two inputs");
+    check(rFast.idrsKilled > rSlow.idrsKilled,
+          "Rhythm sets how often Hold gets a keyframe to skip");
+    check(rFast.pEmitted > 0, "even the fastest Rhythm leaves P-frames to work with");
+    check(rOff.idrsKilled == 0 && rOff.fromStream1 == 0 &&
+          rOff.pEmitted == rClean.pEmitted,
+          "Mosh Amount 0 is identical to clean, whatever the other sliders say");
+
+    // The complaint that started this: turning the effect off left the picture stale
+    // because no keyframe was due. Going from active to clean must force one.
+    {
+        Pipeline pipe;
+        pipe.setAsync(false);
+        const char* err = nullptr;
+        if (!pipe.open(ctx, cfg, &err)) return 1;
+        pipe.setStream1Active(true);
+
+        int idrsWhileHeld = 0, idrsOnRelease = 0;
+        for (int f = 0; f < 30; ++f)
+        {
+            MoshParams mp;
+            mp.idrInterval = 120;
+            mp.skip = (f < 20) ? 1.0f : 0.0f;
+            mp.frame = f;
+            pipe.setMosh(mp);
+            mosh::rgbaToNV12(a.s, W, H, pipe.stagingBuffer(0), pipe.stagingPitch(0),
+                             W, H, fmt, stream, &err);
+            mosh::rgbaToNV12(b.s, W, H, pipe.stagingBuffer(1), pipe.stagingPitch(1),
+                             W, H, fmt, stream, &err);
+            pipe.submit(stream, &err);
+            const EmitReport e = pipe.lastEmit();
+            if (f > 0 && f < 20) idrsWhileHeld += e.idrsEmitted;
+            if (f >= 20 && f <= 21) idrsOnRelease += e.idrsEmitted;
+        }
+        printf("  recovery: %d keyframes while held, %d on release\n",
+               idrsWhileHeld, idrsOnRelease);
+        check(idrsWhileHeld == 0, "no keyframe arrives while the reference is held");
+        check(idrsOnRelease > 0,
+              "releasing Hold forces a keyframe at once, so the picture snaps back");
+    }
+
 
     printf("\n%s (%d failure%s)\n", failures ? "MOSH IS BROKEN" : "MOSH SOUND",
            failures, failures == 1 ? "" : "s");

@@ -127,12 +127,12 @@ const Expect kExpected[] = {
     { "Entropy",        "menu",   "Source"  },
     { "Preview",        "menu",   "Source"  },
     { "Bypass",         "toggle", "Source"  },
-    { "Idrinterval",    "int",    "Mosh"    },
-    { "Killi",          "float",  "Mosh"    },
-    { "Freezeref",      "toggle", "Mosh"    },
-    { "Prepeat",        "float",  "Mosh"    },
-    { "Transition",     "toggle", "Mosh"    },
+    { "Hold",           "float",  "Mosh"    },
+    { "Smear",          "float",  "Mosh"    },
+    { "Motion",         "float",  "Mosh"    },
+    { "Rhythm",         "float",  "Mosh"    },
     { "Moshamount",     "float",  "Mosh"    },
+    { "Refresh",        "pulse",  "Mosh"    },
     { "Version",        "string", "Version" },
 };
 

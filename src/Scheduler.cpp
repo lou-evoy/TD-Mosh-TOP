@@ -14,25 +14,47 @@ uint32_t hashFrame(uint32_t seed, int64_t frame)
     return h;
 }
 
+static float scaled(float v, float amount)
+{
+    const float a = (amount < 0.0f) ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    return v * a;
+}
+
+bool Scheduler::isActive(const MoshParams& p)
+{
+    return scaled(p.skip, p.amount) > 0.0f
+        || scaled(p.repeat - 1.0f, p.amount) > 0.0f
+        || scaled(p.motion, p.amount) > 0.0f;
+}
+
 void Scheduler::reset()
 {
     myRepeatCredit = 0.0;
     myLastIdrFrame = -1;
     mySeenFirstIdr = false;
-}
-
-bool Scheduler::wantIDR(const MoshParams& p) const
-{
-    if (!mySeenFirstIdr) return true;
-    if (p.freezeRef) return false;
-    if (p.transition) return false;
-    if (p.idrInterval <= 0) return false;
-    return (myLastIdrFrame < 0) || (p.frame - myLastIdrFrame >= p.idrInterval);
+    myWasActive = false;
+    myRecoverPending = false;
 }
 
 void Scheduler::noteIdrRequested(int64_t frame)
 {
     myLastIdrFrame = frame;
+    myRecoverPending = false;
+}
+
+bool Scheduler::wantIDR(const MoshParams& p) const
+{
+    if (!mySeenFirstIdr) return true;
+    if (p.forceRefresh) return true;
+
+    // Snap back the moment the effects stop, rather than leaving the picture stale until
+    // the cadence happens to come round again.
+    const bool active = isActive(p);
+    if (!active && myWasActive) { myRecoverPending = true; }
+    if (myRecoverPending) return true;
+
+    if (p.idrInterval <= 0) return false;
+    return (myLastIdrFrame < 0) || (p.frame - myLastIdrFrame >= p.idrInterval);
 }
 
 void Scheduler::plan(const NalRing& ring, const MoshParams& p,
@@ -49,13 +71,19 @@ void Scheduler::plan(const NalRing& ring, const MoshParams& p,
     }
     rep.usedRing = true;
 
-    const float amount = (p.amount < 0.0f) ? 0.0f : (p.amount > 1.0f ? 1.0f : p.amount);
-    const float killI = p.killI * amount;
+    const float skip   = scaled(p.skip, p.amount);
+    const float motion = scaled(p.motion, p.amount);
+    const float repeat = 1.0f + scaled(p.repeat - 1.0f, p.amount);
+    const bool  active = isActive(p);
 
-    // Transition: the decoder keeps stream 0's picture as its reference while stream 1's
-    // P-frames arrive. Stream 1's motion then moves stream 0's pixels, which is the whole
-    // trick and is why its IDR must never be emitted.
-    const uint8_t wantStream = (p.transition && amount > 0.0f) ? 1 : 0;
+    const uint32_t roll = hashFrame(p.seed, p.frame);
+    const double r0 = (double)(roll & 0xffff) / 65536.0;
+    const double r1 = (double)((roll >> 16) & 0xffff) / 65536.0;
+
+    // Motion Source picks per frame, so a value between the ends alternates rather than
+    // averaging two pictures that were never meant to be averaged.
+    const uint8_t wantStream = (r1 < (double)motion) ? 1 : 0;
+    const bool skipThis = (r0 < (double)skip);
 
     auto emit = [&](const Nal& n) {
         out.insert(out.end(), n.bytes.begin(), n.bytes.end());
@@ -63,55 +91,46 @@ void Scheduler::plan(const NalRing& ring, const MoshParams& p,
         if (n.stream == 1) ++rep.fromStream1;
     };
 
-    const uint32_t roll = hashFrame(p.seed, p.frame);
-    const bool killThisIdr = (killI > 0.0f) &&
-                             ((double)(roll & 0xffffff) / (double)0x1000000 < killI);
-
     for (const Nal& n : *newest)
     {
         if (n.kind == NalKind::SPS || n.kind == NalKind::PPS)
-            continue;                     // the header is sent once when the session opens
-
-        if (n.stream != wantStream)
-        {
-            // During a transition, stream 0's slices stop going out so the reference
-            // stays where it was.
-            if (!(p.transition && amount > 0.0f)) continue;
-            if (n.kind == NalKind::IDR) continue;
-            if (n.stream != 1) continue;
-        }
+            continue;                     // the header goes out once, when the session opens
 
         if (n.kind == NalKind::IDR)
         {
-            if (p.freezeRef && mySeenFirstIdr) { ++rep.idrsKilled; continue; }
-            if (killThisIdr && mySeenFirstIdr) { ++rep.idrsKilled; continue; }
+            // The first keyframe can never be skipped: without it the decoder has nothing
+            // to build on and there is no picture at all.
+            // Input 2's keyframe is never part of the output: its job is to be a
+            // reference for its own P-frames, not to reset the picture. Not a skip.
+            if (n.stream != 0) continue;
+            if (mySeenFirstIdr && skipThis) { ++rep.idrsKilled; continue; }
             emit(n);
             ++rep.idrsEmitted;
             mySeenFirstIdr = true;
+            myRecoverPending = false;
             continue;
         }
 
-        if (n.kind == NalKind::NonIDR)
+        if (n.kind != NalKind::NonIDR) continue;
+
+        // While the reference is held, stream 1's motion moves stream 0's pixels. That is
+        // the transition: the streams must never both contribute slices to one frame.
+        if (n.stream != wantStream) continue;
+
+        const double want = (repeat > 0.0f) ? (double)repeat : 0.0;
+        myRepeatCredit += want;
+        int times = (int)myRepeatCredit;
+        myRepeatCredit -= (double)times;
+        if (times > 8) times = 8;
+        for (int i = 0; i < times; ++i)
         {
-            // A fractional repeat carries its remainder forward, so 1.5 alternates one and
-            // two rather than rounding to a constant.
-            const double want = 1.0 + (double)(p.pRepeat - 1.0f) * (double)amount;
-            myRepeatCredit += (want > 0.0 ? want : 0.0);
-            int times = (int)myRepeatCredit;
-            myRepeatCredit -= (double)times;
-            if (times > 8) times = 8;
-            for (int i = 0; i < times; ++i)
-            {
-                emit(n);
-                ++rep.pEmitted;
-                if (i > 0) ++rep.repeats;
-            }
-            continue;
+            emit(n);
+            ++rep.pEmitted;
+            if (i > 0) ++rep.repeats;
         }
-
-        emit(n);
     }
 
+    myWasActive = active;
     if (report) *report = rep;
 }
 
