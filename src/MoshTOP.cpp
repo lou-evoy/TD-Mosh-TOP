@@ -80,6 +80,8 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myIn2W(0), myIn2H(0)
     , myCookCount(0)
     , myCudaCtx(nullptr)
+    , myHaveFailed(false)
+    , myProbed(false)
     , myPipelineReady(false)
     , myFramesOut(0)
     , myPipelineMs(0.0)
@@ -150,25 +152,20 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool cabac  = inputs->getParInt("Entropy") == 0;
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
 
+    if (!myProbed && myCudaCtx)
+    {
+        const char* pe = nullptr;
+        mosh::NvEnc::probe(myCudaCtx, myProbedCaps, &pe);
+        myProbed = true;
+    }
+
     const int shift = std::clamp(inputs->getParInt("Encodescale"), 0, 4);
     int encW = myIn1W, encH = myIn1H;
     // Always derived from the input, so the aspect ratio cannot drift and every
     // destination pixel box-averages an exact square of source pixels.
-    int effShift = shift;
-    const int capW = myEncoder.caps().widthMax  > 0 ? myEncoder.caps().widthMax  : 4096;
-    const int capH = myEncoder.caps().heightMax > 0 ? myEncoder.caps().heightMax : 4096;
     bool clamped = false;
-    for (;;)
-    {
-        encW = myIn1W >> effShift;
-        encH = myIn1H >> effShift;
-        encW &= ~1; encH &= ~1;
-        if (encW < 16) encW = 16;
-        if (encH < 16) encH = 16;
-        if ((encW <= capW && encH <= capH) || effShift >= 6) break;
-        ++effShift;
-        clamped = true;
-    }
+    mosh::encodeSize(myIn1W, myIn1H, shift, myProbedCaps, &encW, &encH, &clamped);
+
     myEncW = encW;
     myEncH = encH;
 
@@ -191,7 +188,12 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         const bool changed = !myEncoder.isOpen() || myOpenConfig.width != encW ||
                              myOpenConfig.height != encH || myOpenConfig.qp != qp ||
                              myOpenConfig.cabac != cabac;
-        if (changed)
+        const bool sameFailure = myHaveFailed && myFailedConfig.width == encW &&
+                                 myFailedConfig.height == encH && myFailedConfig.qp == qp &&
+                                 myFailedConfig.cabac == cabac;
+        if (changed && sameFailure)
+            myError = "The encode pipeline could not start with these settings.";
+        else if (changed)
         {
             mosh::EncoderConfig cfg;
             cfg.width = encW; cfg.height = encH; cfg.qp = qp; cfg.cabac = cabac;
@@ -205,6 +207,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
             {
                 myOpenConfig = cfg;
                 myPipelineReady = true;
+                myHaveFailed = false;
                 myDecoder.submit(myHeader.data(), myHeader.size(), &e);
             }
             else
@@ -212,6 +215,9 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
                 myError = e ? e : "The encode pipeline could not start.";
                 myEncoder.close();
                 myDecoder.close();
+                // Remember it so a bad setting costs one failed open, not one per cook.
+                myFailedConfig = cfg;
+                myHaveFailed = true;
             }
         }
     }
@@ -224,8 +230,13 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
 
     if (clamped && !myError)
-        myError = "Encode scale stepped down: full resolution exceeds the "
-                  "encoder maximum.";
+    {
+        static char buf[192];
+        snprintf(buf, sizeof(buf),
+                 "Encode scale adjusted to %dx%d to stay inside what the encoder accepts.",
+                 encW, encH);
+        myError = buf;
+    }
 
     if (!myContext->beginCUDAOperations(nullptr))
         return;

@@ -87,6 +87,40 @@ bool openSession(NV_ENCODE_API_FUNCTION_LIST& api, CUcontext ctx, void** enc,
 
 } // namespace
 
+void encodeSize(int inW, int inH, int shift, const EncoderCaps& caps,
+                int* outW, int* outH, bool* outAdjusted)
+{
+    const int capW = caps.widthMax  > 0 ? caps.widthMax  : 4096;
+    const int capH = caps.heightMax > 0 ? caps.heightMax : 4096;
+    const int minW = caps.widthMin  > 0 ? caps.widthMin  : 160;
+    const int minH = caps.heightMin > 0 ? caps.heightMin : 64;
+
+    int eff = (shift < 0) ? 0 : shift;
+    int w = 0, h = 0;
+    bool adjusted = false;
+    for (;;)
+    {
+        w = (inW >> eff) & ~1;
+        h = (inH >> eff) & ~1;
+        if (w > capW || h > capH)
+        {
+            if (eff >= 8) break;
+            ++eff; adjusted = true; continue;
+        }
+        if ((w < minW || h < minH) && eff > 0)
+        {
+            --eff; adjusted = true; continue;
+        }
+        break;
+    }
+    if (w < minW) { w = (minW + 1) & ~1; adjusted = true; }
+    if (h < minH) { h = (minH + 1) & ~1; adjusted = true; }
+
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+    if (outAdjusted) *outAdjusted = adjusted;
+}
+
 bool NvEnc::probe(CUcontext ctx, EncoderCaps& caps, const char** outError)
 {
     NV_ENCODE_API_FUNCTION_LIST api = {};
@@ -96,6 +130,8 @@ bool NvEnc::probe(CUcontext ctx, EncoderCaps& caps, const char** outError)
 
     caps.meOnly    = queryCap(api, enc, NV_ENC_CAPS_SUPPORT_MEONLY_MODE);
     caps.cabac     = queryCap(api, enc, NV_ENC_CAPS_SUPPORT_CABAC);
+    caps.widthMin  = queryCap(api, enc, NV_ENC_CAPS_WIDTH_MIN);
+    caps.heightMin = queryCap(api, enc, NV_ENC_CAPS_HEIGHT_MIN);
     caps.widthMax  = queryCap(api, enc, NV_ENC_CAPS_WIDTH_MAX);
     caps.heightMax = queryCap(api, enc, NV_ENC_CAPS_HEIGHT_MAX);
 
@@ -141,8 +177,21 @@ bool NvEnc::open(CUcontext ctx, const EncoderConfig& cfg, const char** outError)
 
     myCaps.meOnly    = queryCap(myApi, myEncoder, NV_ENC_CAPS_SUPPORT_MEONLY_MODE);
     myCaps.cabac     = queryCap(myApi, myEncoder, NV_ENC_CAPS_SUPPORT_CABAC);
+    myCaps.widthMin  = queryCap(myApi, myEncoder, NV_ENC_CAPS_WIDTH_MIN);
+    myCaps.heightMin = queryCap(myApi, myEncoder, NV_ENC_CAPS_HEIGHT_MIN);
     myCaps.widthMax  = queryCap(myApi, myEncoder, NV_ENC_CAPS_WIDTH_MAX);
     myCaps.heightMax = queryCap(myApi, myEncoder, NV_ENC_CAPS_HEIGHT_MAX);
+
+    if (myCaps.widthMin > 0 && (cfg.width < myCaps.widthMin || cfg.height < myCaps.heightMin))
+    {
+        char* buf = messageBuffer();
+        snprintf(buf, 512,
+                 "NVENC: %dx%d is below the encoder minimum of %dx%d.",
+                 cfg.width, cfg.height, myCaps.widthMin, myCaps.heightMin);
+        if (outError) *outError = buf;
+        close();
+        return false;
+    }
 
     if (myCaps.widthMax > 0 && (cfg.width > myCaps.widthMax || cfg.height > myCaps.heightMax))
     {

@@ -53,6 +53,10 @@ private:
     std::vector<mosh::Nal> myNals;
 
     mosh::EncoderConfig myOpenConfig;
+    mosh::EncoderConfig myFailedConfig;
+    bool                myHaveFailed;
+    mosh::EncoderCaps   myProbedCaps;
+    bool                myProbed;
     bool                myPipelineReady;
     int64_t             myFramesOut;
     double              myPipelineMs;

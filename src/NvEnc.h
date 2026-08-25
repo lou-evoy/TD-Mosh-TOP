@@ -20,11 +20,19 @@ struct EncoderConfig
 
 struct EncoderCaps
 {
-    int meOnly   = 0;
-    int cabac    = 0;
-    int widthMax = 0;
+    int meOnly    = 0;
+    int cabac     = 0;
+    int widthMin  = 0;
+    int heightMin = 0;
+    int widthMax  = 0;
     int heightMax = 0;
 };
+
+// Picks the encode size for an input and a power-of-two scale, walking the scale until
+// it lands inside what the encoder accepts. Both bounds are real: this card reports a
+// 145x49 minimum as well as a 4096 maximum, and 2160/16 falls under the minimum.
+void encodeSize(int inW, int inH, int shift, const EncoderCaps& caps,
+                int* outW, int* outH, bool* outAdjusted);
 
 // One NVENC session, configured for splicing: IPPP with no B-frames, constant QP,
 // infinite GOP with IDRs only when we ask, a single reference frame, and SPS/PPS kept
