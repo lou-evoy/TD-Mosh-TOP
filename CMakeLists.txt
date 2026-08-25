@@ -8,6 +8,17 @@ set(TD_SDK_DIR
 
 option(PS_ALLOW_UNSUPPORTED_COMPILER "Pass -allow-unsupported-compiler to nvcc" ON)
 
+set(NVCODEC_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/Video_Codec_SDK_13.0.37"
+    CACHE PATH "NVIDIA Video Codec SDK root (contains Interface/ and Lib/)")
+
+if(NOT EXISTS "${NVCODEC_DIR}/Interface/nvEncodeAPI.h")
+    message(FATAL_ERROR
+        "nvEncodeAPI.h not found in NVCODEC_DIR='${NVCODEC_DIR}'.
+"
+        "Point -DNVCODEC_DIR=... at an extracted Video Codec SDK.")
+endif()
+
 if(NOT EXISTS "${TD_SDK_DIR}/TOP_CPlusPlusBase.h")
     message(FATAL_ERROR
         "TOP_CPlusPlusBase.h not found in TD_SDK_DIR='${TD_SDK_DIR}'.\n"
@@ -22,16 +33,22 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(PS_CUDA_ARCHITECTURES "75-real;86-real;89-real;120-real;120-virtual"
     CACHE STRING "GPU architectures to embed (CMake CUDA_ARCHITECTURES syntax)")
 
-add_library(MoshTOP SHARED
+set(MOSH_SOURCES
     src/MoshTOP.cpp
     src/MoshCUDA.cu
+    src/NvEnc.cpp
+    src/NvDec.cpp
+    src/NalRing.cpp
 )
+
+add_library(MoshTOP SHARED ${MOSH_SOURCES})
 
 find_package(CUDAToolkit REQUIRED)
 
 target_include_directories(MoshTOP PRIVATE
     "${TD_SDK_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${NVCODEC_DIR}/Interface"
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
@@ -39,7 +56,12 @@ if(EXISTS "${CUDAToolkit_TARGET_DIR}/include/cccl")
     target_include_directories(MoshTOP PRIVATE "${CUDAToolkit_TARGET_DIR}/include/cccl")
 endif()
 
-target_link_libraries(MoshTOP PRIVATE CUDA::cudart_static)
+target_link_libraries(MoshTOP PRIVATE
+    CUDA::cudart_static
+    CUDA::cuda_driver
+    "${NVCODEC_DIR}/Lib/win/x64/nvencodeapi.lib"
+    "${NVCODEC_DIR}/Lib/win/x64/nvcuvid.lib"
+)
 
 set_target_properties(MoshTOP PROPERTIES
     PREFIX ""                       # no "lib" prefix
@@ -69,18 +91,23 @@ endif()
 
 add_executable(mosh_param_test EXCLUDE_FROM_ALL
     test/test_setupparameters.cpp
-    src/MoshTOP.cpp
-    src/MoshCUDA.cu
+    ${MOSH_SOURCES}
 )
 target_include_directories(mosh_param_test PRIVATE
     "${TD_SDK_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${NVCODEC_DIR}/Interface"
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 if(EXISTS "${CUDAToolkit_TARGET_DIR}/include/cccl")
     target_include_directories(mosh_param_test PRIVATE "${CUDAToolkit_TARGET_DIR}/include/cccl")
 endif()
-target_link_libraries(mosh_param_test PRIVATE CUDA::cudart_static)
+target_link_libraries(mosh_param_test PRIVATE
+    CUDA::cudart_static
+    CUDA::cuda_driver
+    "${NVCODEC_DIR}/Lib/win/x64/nvencodeapi.lib"
+    "${NVCODEC_DIR}/Lib/win/x64/nvcuvid.lib"
+)
 set_target_properties(mosh_param_test PROPERTIES
     CUDA_ARCHITECTURES "75-real"
     CUDA_SEPARABLE_COMPILATION OFF

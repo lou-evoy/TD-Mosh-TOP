@@ -4,6 +4,10 @@
 #include "TOP_CPlusPlusBase.h"
 #include "cuda_runtime.h"
 #include "MoshCUDA.h"
+#include "NvEnc.h"
+#include "NvDec.h"
+#include "NalRing.h"
+#include <vector>
 
 using namespace TD;
 
@@ -39,6 +43,20 @@ private:
     int32_t             myIn1W, myIn1H;
     int32_t             myIn2W, myIn2H;
     int64_t             myCookCount;
+
+    CUcontext           myCudaCtx;
+    mosh::NvEnc         myEncoder;
+    mosh::NvDec         myDecoder;
+    mosh::NalRing       myRing;
+    std::vector<uint8_t> myHeader;
+    std::vector<uint8_t> myBits;
+    std::vector<mosh::Nal> myNals;
+
+    mosh::EncoderConfig myOpenConfig;
+    bool                myPipelineReady;
+    int64_t             myFramesOut;
+    double              myPipelineMs;
+    int32_t             myLatencyFrames;
 
     const char*         myError;
 };

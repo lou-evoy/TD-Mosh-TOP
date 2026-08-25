@@ -1,6 +1,7 @@
 #include "MoshTOP.h"
 
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -78,9 +79,22 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myIn1W(0), myIn1H(0)
     , myIn2W(0), myIn2H(0)
     , myCookCount(0)
+    , myCudaCtx(nullptr)
+    , myPipelineReady(false)
+    , myFramesOut(0)
+    , myPipelineMs(0.0)
+    , myLatencyFrames(0)
     , myError(nullptr)
 {
     cudaStreamCreate(&myStream);
+
+    // TouchDesigner drives CUDA through the runtime API, so its context is the device's
+    // primary context. Retaining that gives NVENC and NVDEC the same context our surfaces
+    // live in, with no cross-context copies.
+    cuInit(0);
+    CUdevice dev = 0;
+    if (cuDeviceGet(&dev, 0) == CUDA_SUCCESS)
+        cuDevicePrimaryCtxRetain(&myCudaCtx, dev);
 }
 
 MoshTOP::~MoshTOP()
@@ -132,9 +146,24 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     const mosh::Source source = (mosh::Source)std::clamp(inputs->getParInt("Preview"), 0, 1);
     const bool bypass = inputs->getParInt("Bypass") != 0;
+    const bool custom = inputs->getParInt("Resmode") != 0;
+    const bool cabac  = inputs->getParInt("Entropy") == 0;
+    const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
 
-    if (in2 && in2->textureDesc.pixelFormat != in1->textureDesc.pixelFormat)
-        myError = "Both inputs should use the same pixel format.";
+    int encW = myIn1W, encH = myIn1H;
+    if (custom)
+    {
+        int cw = 1920, ch = 1080;
+        inputs->getParInt2("Resolution", cw, ch);
+        encW = cw; encH = ch;
+    }
+    // 4:2:0 needs even dimensions, and NVENC caps H.264 at whatever the card reports.
+    encW &= ~1; encH &= ~1;
+    const int capW = myEncoder.caps().widthMax  > 0 ? myEncoder.caps().widthMax  : 4096;
+    const int capH = myEncoder.caps().heightMax > 0 ? myEncoder.caps().heightMax : 4096;
+    bool clamped = false;
+    if (encW > capW) { encW = capW & ~1; clamped = true; }
+    if (encH > capH) { encH = capH & ~1; clamped = true; }
 
     TOP_CUDAOutputInfo info;
     info.textureDesc = in1->textureDesc;
@@ -149,6 +178,47 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     if (!aOut)
         return;
 
+    const bool wantPipeline = !bypass && encW > 0 && encH > 0 && myCudaCtx != nullptr;
+    if (wantPipeline)
+    {
+        const bool changed = !myEncoder.isOpen() || myOpenConfig.width != encW ||
+                             myOpenConfig.height != encH || myOpenConfig.qp != qp ||
+                             myOpenConfig.cabac != cabac;
+        if (changed)
+        {
+            mosh::EncoderConfig cfg;
+            cfg.width = encW; cfg.height = encH; cfg.qp = qp; cfg.cabac = cabac;
+            myPipelineReady = false;
+            myRing.clear();
+            myHeader.clear();
+            const char* e = nullptr;
+            if (myEncoder.open(myCudaCtx, cfg, &e) &&
+                myEncoder.sequenceHeader(myHeader, &e) &&
+                myDecoder.open(myCudaCtx, encW, encH, &e))
+            {
+                myOpenConfig = cfg;
+                myPipelineReady = true;
+                myDecoder.submit(myHeader.data(), myHeader.size(), &e);
+            }
+            else
+            {
+                myError = e ? e : "The encode pipeline could not start.";
+                myEncoder.close();
+                myDecoder.close();
+            }
+        }
+    }
+    else if (bypass && myEncoder.isOpen())
+    {
+        myEncoder.close();
+        myDecoder.close();
+        myPipelineReady = false;
+        myRing.clear();
+    }
+
+    if (clamped && !myError)
+        myError = "Encode resolution clamped to the encoder maximum.";
+
     if (!myContext->beginCUDAOperations(nullptr))
         return;
 
@@ -162,18 +232,67 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         myInput2Surface = 0;
     }
 
-    mosh::BlitParams p;
-    p.width  = info.textureDesc.width;
-    p.height = info.textureDesc.height;
-    p.fmt    = fmt;
-    p.source = (bypass || !a2) ? mosh::Source::Input1 : source;
-
     const char* cudaError = nullptr;
-    mosh::blit(myInput1Surface, myInput2Surface, myOutputSurface, p, myStream, &cudaError);
+    const cudaSurfaceObject_t chosen =
+        (!bypass && source == mosh::Source::Input2 && myInput2Surface) ? myInput2Surface
+                                                                      : myInput1Surface;
+
+    if (myPipelineReady)
+    {
+        // Feed this frame in, and put out whatever the decoder produced last cook. That
+        // is one frame of latency, which is the floor for a real encode/decode round trip.
+        mosh::rgbaToNV12(chosen, myEncoder.inputBuffer(), myEncoder.inputPitch(),
+                         encW, encH, fmt, myStream, &cudaError);
+        if (myDecoder.frame())
+            mosh::nv12ToRGBA(myDecoder.frame(), myDecoder.framePitch(), myOutputSurface,
+                             encW, encH, fmt, myStream, &cudaError);
+        else
+        {
+            mosh::BlitParams bp;
+            bp.width = info.textureDesc.width; bp.height = info.textureDesc.height;
+            bp.fmt = fmt; bp.source = mosh::Source::Input1;
+            mosh::blit(chosen, chosen, myOutputSurface, bp, myStream, &cudaError);
+        }
+    }
+    else
+    {
+        mosh::BlitParams bp;
+        bp.width = info.textureDesc.width; bp.height = info.textureDesc.height;
+        bp.fmt = fmt; bp.source = mosh::Source::Input1;
+        mosh::blit(chosen, chosen, myOutputSurface, bp, myStream, &cudaError);
+    }
     if (cudaError && !myError)
         myError = cudaError;
 
     myContext->endCUDAOperations(nullptr);
+
+    // Everything below blocks, so it has to stay outside the bracket: those are
+    // GPU-to-GPU semaphores and the cook thread must not wait inside them.
+    if (myPipelineReady)
+    {
+        using Clk = std::chrono::steady_clock;
+        const auto t0 = Clk::now();
+        cudaStreamSynchronize(myStream);
+
+        const char* e = nullptr;
+        if (myEncoder.encode(false, myBits, &e) && !myBits.empty())
+        {
+            mosh::splitAnnexB(myBits.data(), myBits.size(), 0, myCookCount, myNals);
+            myRing.push(std::move(myNals));
+            myNals.clear();
+            if (!myDecoder.submit(myBits.data(), myBits.size(), &e) && !myError)
+                myError = e;
+        }
+        else if (e && !myError)
+        {
+            myError = e;
+        }
+        const auto t1 = Clk::now();
+        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        myPipelineMs = (myPipelineMs == 0.0) ? ms : (myPipelineMs * 0.9 + ms * 0.1);
+        myFramesOut = myDecoder.framesDecoded();
+        myLatencyFrames = myDecoder.frame() ? 1 : 0;
+    }
 }
 
 void
@@ -185,7 +304,7 @@ MoshTOP::getErrorString(OP_String* error, void*)
 int32_t
 MoshTOP::getNumInfoCHOPChans(void*)
 {
-    return 6;
+    return 12;
 }
 
 void
@@ -198,7 +317,13 @@ MoshTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         case 2: chan->name->setString("input1_height"); chan->value = (float)myIn1H; break;
         case 3: chan->name->setString("input2_ready");  chan->value = myInput2Surface ? 1.0f : 0.0f; break;
         case 4: chan->name->setString("input2_width");  chan->value = (float)myIn2W; break;
-        default: chan->name->setString("input2_height"); chan->value = (float)myIn2H; break;
+        case 5: chan->name->setString("input2_height"); chan->value = (float)myIn2H; break;
+        case 6: chan->name->setString("pipeline_ready"); chan->value = myPipelineReady ? 1.0f : 0.0f; break;
+        case 7: chan->name->setString("pipeline_ms");    chan->value = (float)myPipelineMs; break;
+        case 8: chan->name->setString("pipeline_fps");   chan->value = myPipelineMs > 0.0 ? (float)(1000.0 / myPipelineMs) : 0.0f; break;
+        case 9: chan->name->setString("latency_frames"); chan->value = (float)myLatencyFrames; break;
+        case 10: chan->name->setString("buffer_frames"); chan->value = (float)myRing.frameCount(); break;
+        default: chan->name->setString("decode_errors"); chan->value = (float)myDecoder.errorCount(); break;
     }
 }
 

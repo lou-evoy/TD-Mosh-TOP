@@ -28,6 +28,23 @@ cudaError_t blit(cudaSurfaceObject_t in1,
                  cudaStream_t stream,
                  const char** outError);
 
+// NV12 is what NVENC and NVDEC speak: a full-resolution Y plane followed by a
+// half-resolution plane of interleaved U and V. Full-range BT.709 both ways, so the
+// pair round trips without a range squeeze on top of the codec's own loss.
+cudaError_t rgbaToNV12(cudaSurfaceObject_t in,
+                       uint8_t* nv12, int pitch,
+                       int width, int height,
+                       const pixio::Format& fmt,
+                       cudaStream_t stream,
+                       const char** outError);
+
+cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch,
+                       cudaSurfaceObject_t out,
+                       int width, int height,
+                       const pixio::Format& fmt,
+                       cudaStream_t stream,
+                       const char** outError);
+
 } // namespace mosh
 
 #endif
