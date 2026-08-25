@@ -15,9 +15,23 @@ bool Pipeline::open(CUcontext ctx, const EncoderConfig& cfg, const char** outErr
     close();
     myCtx = ctx;
 
-    if (!myEncoder.open(ctx, cfg, outError)) return false;
-    if (!myEncoder.sequenceHeader(myHeader, outError)) { myEncoder.close(); return false; }
-    if (!myDecoder.open(ctx, cfg.width, cfg.height, outError)) { myEncoder.close(); return false; }
+    if (!myEncoder[0].open(ctx, cfg, outError)) return false;
+    if (!myEncoder[0].sequenceHeader(myHeader, outError)) { close(); return false; }
+
+    // The second session must be configured identically or splicing between them cannot
+    // work. Identical configuration should mean an identical header, which is checked
+    // rather than assumed.
+    const char* e1 = nullptr;
+    if (myEncoder[1].open(ctx, cfg, &e1))
+    {
+        myEncoder[1].sequenceHeader(myHeader1, &e1);
+        myHeadersMatch = (myHeader1.size() == myHeader.size()) &&
+                         (myHeader.empty() ||
+                          memcmp(myHeader1.data(), myHeader.data(), myHeader.size()) == 0);
+    }
+
+    if (!myDecoder.open(ctx, cfg.width, cfg.height, outError)) { close(); return false; }
+    myScheduler.reset();
 
     mySlotPitch = (cfg.width + 255) & ~255;
     mySlotBytes = (size_t)mySlotPitch * cfg.height * 3 / 2;
@@ -53,9 +67,12 @@ void Pipeline::close()
 {
     stopWorker();
     myDecoder.close();
-    myEncoder.close();
+    myEncoder[0].close();
+    myEncoder[1].close();
     myRing.clear();
     myHeader.clear();
+    myHeader1.clear();
+    myHeadersMatch = false;
     for (int i = 0; i < 2; ++i)
     {
         if (mySlot[i]) { cudaFree(mySlot[i]); mySlot[i] = nullptr; }
@@ -123,14 +140,32 @@ void Pipeline::runStep()
     // stream; wait for that and nothing else before reading it.
     if (myStagedEvent) cudaEventSynchronize(myStagedEvent);
 
-    const char* e = nullptr;
-    if (!myEncoder.encode(false, myBits, &e) || myBits.empty())
-        return;
+    MoshParams mosh;
+    {
+        std::lock_guard<std::mutex> lock(myMoshMutex);
+        mosh = myMosh;
+    }
 
-    splitAnnexB(myBits.data(), myBits.size(), 0, myFramesIn.load(), myNals);
-    myRing.push(std::move(myNals));
-    myNals.clear();
+    const char* e = nullptr;
+    const bool forceIdr = myScheduler.wantIDR(mosh);
+    if (forceIdr) myScheduler.noteIdrRequested(mosh.frame);
+
+    std::vector<Nal> frame;
+    for (int stream = 0; stream < 2; ++stream)
+    {
+        if (stream == 1 && !(myStream1Active && myEncoder[1].isOpen())) continue;
+        if (!myEncoder[stream].encode(forceIdr, myBits, &e) || myBits.empty()) continue;
+        splitAnnexB(myBits.data(), myBits.size(), (uint8_t)stream, mosh.frame, myNals);
+        for (Nal& n : myNals) frame.push_back(std::move(n));
+        myNals.clear();
+    }
+    if (frame.empty()) return;
+
+    myRing.push(std::move(frame));
     myFramesIn.fetch_add(1);
+
+    myScheduler.plan(myRing, mosh, myEmit, &myReport);
+    if (myEmit.empty()) return;
 
     // Decode into the slot the cook thread is not reading, after its read has finished.
     const int slot = myWriteSlot;
@@ -138,7 +173,7 @@ void Pipeline::runStep()
     myDecoder.setDestination(mySlot[slot], mySlotPitch);
 
     const int64_t before = myDecoder.framesDecoded();
-    myDecoder.submit(myBits.data(), myBits.size(), &e);
+    myDecoder.submit(myEmit.data(), myEmit.size(), &e);
     if (myDecoder.framesDecoded() > before)
     {
         myPublished.store(slot, std::memory_order_release);
@@ -150,6 +185,17 @@ void Pipeline::runStep()
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const double prev = myStepMs.load();
     myStepMs.store(prev == 0.0 ? ms : (prev * 0.9 + ms * 0.1));
+}
+
+void Pipeline::setMosh(const MoshParams& p)
+{
+    std::lock_guard<std::mutex> lock(myMoshMutex);
+    myMosh = p;
+}
+
+EmitReport Pipeline::lastEmit() const
+{
+    return myReport;
 }
 
 void Pipeline::submit(cudaStream_t stream, const char** outError)

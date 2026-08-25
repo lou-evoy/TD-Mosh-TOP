@@ -156,6 +156,17 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
     const bool async  = inputs->getParInt("Threading") != 0;
 
+    mosh::MoshParams mp;
+    mp.idrInterval = std::clamp(inputs->getParInt("Idrinterval"), 0, 600);
+    mp.killI       = (float)std::clamp(inputs->getParDouble("Killi"), 0.0, 1.0);
+    mp.freezeRef   = inputs->getParInt("Freezeref") != 0;
+    mp.pRepeat     = (float)std::clamp(inputs->getParDouble("Prepeat"), 0.0, 8.0);
+    mp.transition  = inputs->getParInt("Transition") != 0;
+    mp.amount      = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
+    // Seeded from TouchDesigner's own frame so Sync mode stays reproducible.
+    mp.frame       = myCookCount;
+    mp.seed        = 0x5eed1234u;
+
     if (!myProbed && myCudaCtx)
     {
         const char* pe = nullptr;
@@ -277,8 +288,14 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         if (myPipeline.canStage() || !myPipeline.isAsync())
         {
             mosh::rgbaToNV12(chosen, myIn1W, myIn1H,
-                             myPipeline.stagingBuffer(), myPipeline.stagingPitch(),
+                             myPipeline.stagingBuffer(0), myPipeline.stagingPitch(0),
                              encW, encH, fmt, myStream, &cudaError);
+            const bool wantStream1 = myInput2Surface && myPipeline.hasStream1();
+            if (wantStream1)
+                mosh::rgbaToNV12(myInput2Surface, myIn2W, myIn2H,
+                                 myPipeline.stagingBuffer(1), myPipeline.stagingPitch(1),
+                                 encW, encH, fmt, myStream, &cudaError);
+            myPipeline.setStream1Active(wantStream1);
             staged = true;
         }
     }
@@ -297,6 +314,8 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     // Outside the bracket: Sync runs the codec here and waits for it, Async hands it to
     // the worker and returns. Either way it must not happen inside begin/endCUDAOperations,
     // which is a GPU-to-GPU semaphore the cook thread must never wait on.
+    if (myPipelineReady)
+        myPipeline.setMosh(mp);
     if (myPipelineReady && staged)
     {
         const char* e = nullptr;
@@ -324,7 +343,7 @@ MoshTOP::getWarningString(OP_String* warning, void*)
 int32_t
 MoshTOP::getNumInfoCHOPChans(void*)
 {
-    return 16;
+    return 20;
 }
 
 void
@@ -347,7 +366,11 @@ MoshTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         case 12: chan->name->setString("encode_height"); chan->value = (float)myEncH; break;
         case 13: chan->name->setString("decode_errors"); chan->value = (float)myPipeline.decodeErrors(); break;
         case 14: chan->name->setString("dropped_frames"); chan->value = (float)myPipeline.dropped(); break;
-        default: chan->name->setString("async");         chan->value = myPipeline.isAsync() ? 1.0f : 0.0f; break;
+        case 15: chan->name->setString("async");          chan->value = myPipeline.isAsync() ? 1.0f : 0.0f; break;
+        case 16: chan->name->setString("headers_match");  chan->value = myPipeline.headersMatch() ? 1.0f : 0.0f; break;
+        case 17: chan->name->setString("nals_emitted");   chan->value = (float)myPipeline.lastEmit().nalsEmitted; break;
+        case 18: chan->name->setString("idrs_killed");    chan->value = (float)myPipeline.lastEmit().idrsKilled; break;
+        default: chan->name->setString("from_stream2");   chan->value = (float)myPipeline.lastEmit().fromStream1; break;
     }
 }
 
@@ -434,6 +457,62 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.defaultValues[0] = 0.0;
         appended(manager->appendToggle(np));
     }
+    const char* moshPage = "Mosh";
+    {
+        OP_NumericParameter np("Idrinterval");
+        np.label = "IDR Interval";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 600.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 120.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendInt(np));
+    }
+    {
+        OP_NumericParameter np("Killi");
+        np.label = "Kill I-Frames";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+    {
+        OP_NumericParameter np("Freezeref");
+        np.label = "Freeze Reference";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        appended(manager->appendToggle(np));
+    }
+    {
+        OP_NumericParameter np("Prepeat");
+        np.label = "P-Frame Repeat";
+        np.page  = moshPage;
+        np.defaultValues[0] = 1.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 8.0;
+        np.minSliders[0] = 1.0;  np.maxSliders[0] = 4.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+    {
+        OP_NumericParameter np("Transition");
+        np.label = "Transition Mosh";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        appended(manager->appendToggle(np));
+    }
+    {
+        OP_NumericParameter np("Moshamount");
+        np.label = "Mosh Amount";
+        np.page  = moshPage;
+        np.defaultValues[0] = 1.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+
     {
         OP_StringParameter sp("Version");
         sp.label = "Version";

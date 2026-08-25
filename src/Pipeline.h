@@ -4,6 +4,7 @@
 #include "NvEnc.h"
 #include "NvDec.h"
 #include "NalRing.h"
+#include "Scheduler.h"
 
 #include <cuda_runtime.h>
 #include <atomic>
@@ -32,14 +33,21 @@ public:
 
     bool open(CUcontext ctx, const EncoderConfig& cfg, const char** outError);
     void close();
-    bool isOpen() const { return myEncoder.isOpen(); }
+    bool isOpen() const { return myEncoder[0].isOpen(); }
 
     void setAsync(bool async);
     bool isAsync() const { return myAsync; }
 
-    // The cook thread converts into this, inside the CUDA bracket.
-    uint8_t* stagingBuffer() { return myEncoder.inputBuffer(); }
-    int      stagingPitch() const { return myEncoder.inputPitch(); }
+    // The cook thread converts into these, inside the CUDA bracket. Stream 1 is only
+    // encoded when the second input is connected.
+    uint8_t* stagingBuffer(int stream) { return myEncoder[stream & 1].inputBuffer(); }
+    int      stagingPitch(int stream) const { return myEncoder[stream & 1].inputPitch(); }
+    bool     hasStream1() const { return myEncoder[1].isOpen(); }
+    void     setStream1Active(bool on) { myStream1Active = on; }
+
+    void setMosh(const MoshParams& p);
+    EmitReport lastEmit() const;
+    bool headersMatch() const { return myHeadersMatch; }
     bool     canStage() const { return !myBusy.load(std::memory_order_acquire); }
 
     // Called after the bracket closes. Sync runs the step here; Async hands it over.
@@ -62,12 +70,20 @@ private:
     void startWorker();
     void stopWorker();
 
-    NvEnc   myEncoder;
+    NvEnc   myEncoder[2];
+    Scheduler myScheduler;
     NvDec   myDecoder;
     NalRing myRing;
 
     CUcontext myCtx = nullptr;
     std::vector<uint8_t> myHeader;
+    std::vector<uint8_t> myHeader1;
+    std::vector<uint8_t> myEmit;
+    bool myHeadersMatch = false;
+    bool myStream1Active = false;
+    MoshParams myMosh;
+    EmitReport myReport;
+    mutable std::mutex myMoshMutex;
     std::vector<uint8_t> myBits;
     std::vector<Nal>     myNals;
 

@@ -40,6 +40,7 @@ set(MOSH_SOURCES
     src/NvDec.cpp
     src/NalRing.cpp
     src/Pipeline.cpp
+    src/Scheduler.cpp
 )
 
 add_library(MoshTOP SHARED ${MOSH_SOURCES})
