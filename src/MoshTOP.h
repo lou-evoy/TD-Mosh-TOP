@@ -57,6 +57,7 @@ private:
     int64_t             myFramesOut;
     double              myPipelineMs;
     int32_t             myLatencyFrames;
+    int32_t             myEncW, myEncH;
 
     const char*         myError;
 };

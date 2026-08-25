@@ -78,53 +78,74 @@ __device__ __forceinline__ float lumaOf(float4 c)
 }
 
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
-__global__ void toNV12Kernel(cudaSurfaceObject_t in, uint8_t* nv12, int pitch,
-                             int width, int height)
+__global__ void toNV12Kernel(cudaSurfaceObject_t in, int srcW, int srcH,
+                             uint8_t* nv12, int pitch, int encW, int encH,
+                             int stepX, int stepY)
 {
     const int cx = blockIdx.x * blockDim.x + threadIdx.x;
     const int cy = blockIdx.y * blockDim.y + threadIdx.y;
-    const int cw = (width + 1) / 2, ch = (height + 1) / 2;
+    const int cw = (encW + 1) / 2, ch = (encH + 1) / 2;
     if (cx >= cw || cy >= ch) return;
 
     uint8_t* yPlane = nv12;
-    uint8_t* uvPlane = nv12 + (size_t)pitch * height;
+    uint8_t* uvPlane = nv12 + (size_t)pitch * encH;
 
     float sumU = 0.0f, sumV = 0.0f;
-    int n = 0;
+    int nChroma = 0;
     for (int dy = 0; dy < 2; ++dy)
         for (int dx = 0; dx < 2; ++dx)
         {
-            const int x = cx * 2 + dx, y = cy * 2 + dy;
-            if (x >= width || y >= height) continue;
-            const float4 c = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(in, x, y));
+            const int ex = cx * 2 + dx, ey = cy * 2 + dy;
+            if (ex >= encW || ey >= encH) continue;
+
+            float r = 0.0f, g = 0.0f, bl = 0.0f;
+            int n = 0;
+            for (int sy = 0; sy < stepY; ++sy)
+                for (int sx = 0; sx < stepX; ++sx)
+                {
+                    const int px = ex * stepX + sx, py = ey * stepY + sy;
+                    if (px >= srcW || py >= srcH) continue;
+                    const float4 c = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(in, px, py));
+                    r += c.x; g += c.y; bl += c.z;
+                    ++n;
+                }
+            const float inv = (n > 0) ? (1.0f / (float)n) : 0.0f;
+            float4 c;
+            c.x = r * inv; c.y = g * inv; c.z = bl * inv; c.w = 1.0f;
+
             const float Y = clamp01(lumaOf(c));
-            yPlane[(size_t)y * pitch + x] = (uint8_t)(Y * 255.0f + 0.5f);
+            yPlane[(size_t)ey * pitch + ex] = (uint8_t)(Y * 255.0f + 0.5f);
             sumU += (c.z - Y) * (1.0f / 1.8556f);
             sumV += (c.x - Y) * (1.0f / 1.5748f);
-            ++n;
+            ++nChroma;
         }
 
-    const float inv = (n > 0) ? (1.0f / (float)n) : 0.0f;
-    const float U = clamp01(sumU * inv + 0.5f);
-    const float V = clamp01(sumV * inv + 0.5f);
+    const float invC = (nChroma > 0) ? (1.0f / (float)nChroma) : 0.0f;
+    const float U = clamp01(sumU * invC + 0.5f);
+    const float V = clamp01(sumV * invC + 0.5f);
     uint8_t* uv = uvPlane + (size_t)cy * pitch + cx * 2;
     uv[0] = (uint8_t)(U * 255.0f + 0.5f);
     uv[1] = (uint8_t)(V * 255.0f + 0.5f);
 }
 
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
-__global__ void fromNV12Kernel(const uint8_t* nv12, int pitch,
-                               cudaSurfaceObject_t out, int width, int height)
+__global__ void fromNV12Kernel(const uint8_t* nv12, int pitch, int encW, int encH,
+                               cudaSurfaceObject_t out, int dstW, int dstH)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= width || y >= height) return;
+    if (x >= dstW || y >= dstH) return;
+
+    int ex = (dstW == encW) ? x : (int)(((long long)x * encW) / dstW);
+    int ey = (dstH == encH) ? y : (int)(((long long)y * encH) / dstH);
+    ex = (ex < 0) ? 0 : (ex >= encW ? encW - 1 : ex);
+    ey = (ey < 0) ? 0 : (ey >= encH ? encH - 1 : ey);
 
     const uint8_t* yPlane = nv12;
-    const uint8_t* uvPlane = nv12 + (size_t)pitch * height;
+    const uint8_t* uvPlane = nv12 + (size_t)pitch * encH;
 
-    const float Y = yPlane[(size_t)y * pitch + x] * (1.0f / 255.0f);
-    const uint8_t* uv = uvPlane + (size_t)(y / 2) * pitch + (x / 2) * 2;
+    const float Y = yPlane[(size_t)ey * pitch + ex] * (1.0f / 255.0f);
+    const uint8_t* uv = uvPlane + (size_t)(ey / 2) * pitch + (ex / 2) * 2;
     const float U = uv[0] * (1.0f / 255.0f) - 0.5f;
     const float V = uv[1] * (1.0f / 255.0f) - 0.5f;
 
@@ -136,18 +157,21 @@ __global__ void fromNV12Kernel(const uint8_t* nv12, int pitch,
     pixio::writePixel<PX>(out, x, y, pixio::encode<PREC, SEM, PX>(c));
 }
 
-cudaError_t rgbaToNV12(cudaSurfaceObject_t in, uint8_t* nv12, int pitch,
-                       int width, int height, const pixio::Format& fmt,
-                       cudaStream_t stream, const char** outError)
+cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
+                       uint8_t* nv12, int pitch, int encW, int encH,
+                       const pixio::Format& fmt, cudaStream_t stream,
+                       const char** outError)
 {
     if (outError) *outError = nullptr;
-    if (!in || !nv12 || width <= 0 || height <= 0) return cudaSuccess;
+    if (!in || !nv12 || encW <= 0 || encH <= 0 || srcW <= 0 || srcH <= 0) return cudaSuccess;
+
+    const int stepX = (srcW / encW) < 1 ? 1 : (srcW / encW);
+    const int stepY = (srcH / encH) < 1 ? 1 : (srcH / encH);
 
     dim3 b(16, 16, 1);
-    dim3 g(((width + 1) / 2 + b.x - 1) / b.x, ((height + 1) / 2 + b.y - 1) / b.y, 1);
+    dim3 g(((encW + 1) / 2 + b.x - 1) / b.x, ((encH + 1) / 2 + b.y - 1) / b.y, 1);
 
-    #define MOSH_TO(PREC, SEM, WORD)                                                 \
-        { toNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(in, nv12, pitch, width, height); break; }
+    #define MOSH_TO(PREC, SEM, WORD)                                                             { toNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(in, srcW, srcH, nv12,                                                pitch, encW, encH, stepX, stepY); break; }
     PIXIO_DISPATCH_FORMAT(fmt, MOSH_TO)
     #undef MOSH_TO
 
@@ -155,18 +179,18 @@ cudaError_t rgbaToNV12(cudaSurfaceObject_t in, uint8_t* nv12, int pitch,
     return cudaSuccess;
 }
 
-cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, cudaSurfaceObject_t out,
-                       int width, int height, const pixio::Format& fmt,
-                       cudaStream_t stream, const char** outError)
+cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, int encW, int encH,
+                       cudaSurfaceObject_t out, int dstW, int dstH,
+                       const pixio::Format& fmt, cudaStream_t stream,
+                       const char** outError)
 {
     if (outError) *outError = nullptr;
-    if (!out || !nv12 || width <= 0 || height <= 0) return cudaSuccess;
+    if (!out || !nv12 || encW <= 0 || encH <= 0 || dstW <= 0 || dstH <= 0) return cudaSuccess;
 
     dim3 b(16, 16, 1);
-    dim3 g((width + b.x - 1) / b.x, (height + b.y - 1) / b.y, 1);
+    dim3 g((dstW + b.x - 1) / b.x, (dstH + b.y - 1) / b.y, 1);
 
-    #define MOSH_FROM(PREC, SEM, WORD)                                               \
-        { fromNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(nv12, pitch, out, width, height); break; }
+    #define MOSH_FROM(PREC, SEM, WORD)                                                           { fromNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(nv12, pitch, encW, encH,                                                       out, dstW, dstH); break; }
     PIXIO_DISPATCH_FORMAT(fmt, MOSH_FROM)
     #undef MOSH_FROM
 

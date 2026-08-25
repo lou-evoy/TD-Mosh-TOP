@@ -84,6 +84,7 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myFramesOut(0)
     , myPipelineMs(0.0)
     , myLatencyFrames(0)
+    , myEncW(0), myEncH(0)
     , myError(nullptr)
 {
     cudaStreamCreate(&myStream);
@@ -150,20 +151,27 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool cabac  = inputs->getParInt("Entropy") == 0;
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
 
+    const int shift = std::clamp(inputs->getParInt("Encodescale"), 0, 4);
     int encW = myIn1W, encH = myIn1H;
-    if (custom)
-    {
-        int cw = 1920, ch = 1080;
-        inputs->getParInt2("Resolution", cw, ch);
-        encW = cw; encH = ch;
-    }
-    // 4:2:0 needs even dimensions, and NVENC caps H.264 at whatever the card reports.
-    encW &= ~1; encH &= ~1;
+    // Always derived from the input, so the aspect ratio cannot drift and every
+    // destination pixel box-averages an exact square of source pixels.
+    int effShift = shift;
     const int capW = myEncoder.caps().widthMax  > 0 ? myEncoder.caps().widthMax  : 4096;
     const int capH = myEncoder.caps().heightMax > 0 ? myEncoder.caps().heightMax : 4096;
     bool clamped = false;
-    if (encW > capW) { encW = capW & ~1; clamped = true; }
-    if (encH > capH) { encH = capH & ~1; clamped = true; }
+    for (;;)
+    {
+        encW = myIn1W >> effShift;
+        encH = myIn1H >> effShift;
+        encW &= ~1; encH &= ~1;
+        if (encW < 16) encW = 16;
+        if (encH < 16) encH = 16;
+        if ((encW <= capW && encH <= capH) || effShift >= 6) break;
+        ++effShift;
+        clamped = true;
+    }
+    myEncW = encW;
+    myEncH = encH;
 
     TOP_CUDAOutputInfo info;
     info.textureDesc = in1->textureDesc;
@@ -217,7 +225,8 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
 
     if (clamped && !myError)
-        myError = "Encode resolution clamped to the encoder maximum.";
+        myError = "Encode scale stepped down: full resolution exceeds the "
+                  "encoder maximum.";
 
     if (!myContext->beginCUDAOperations(nullptr))
         return;
@@ -241,11 +250,13 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     {
         // Feed this frame in, and put out whatever the decoder produced last cook. That
         // is one frame of latency, which is the floor for a real encode/decode round trip.
-        mosh::rgbaToNV12(chosen, myEncoder.inputBuffer(), myEncoder.inputPitch(),
-                         encW, encH, fmt, myStream, &cudaError);
+        mosh::rgbaToNV12(chosen, myIn1W, myIn1H,
+                         myEncoder.inputBuffer(), myEncoder.inputPitch(), encW, encH,
+                         fmt, myStream, &cudaError);
         if (myDecoder.frame())
-            mosh::nv12ToRGBA(myDecoder.frame(), myDecoder.framePitch(), myOutputSurface,
-                             encW, encH, fmt, myStream, &cudaError);
+            mosh::nv12ToRGBA(myDecoder.frame(), myDecoder.framePitch(), encW, encH,
+                             myOutputSurface, info.textureDesc.width,
+                             info.textureDesc.height, fmt, myStream, &cudaError);
         else
         {
             mosh::BlitParams bp;
@@ -304,7 +315,7 @@ MoshTOP::getErrorString(OP_String* error, void*)
 int32_t
 MoshTOP::getNumInfoCHOPChans(void*)
 {
-    return 12;
+    return 14;
 }
 
 void
@@ -323,6 +334,8 @@ MoshTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         case 8: chan->name->setString("pipeline_fps");   chan->value = myPipelineMs > 0.0 ? (float)(1000.0 / myPipelineMs) : 0.0f; break;
         case 9: chan->name->setString("latency_frames"); chan->value = (float)myLatencyFrames; break;
         case 10: chan->name->setString("buffer_frames"); chan->value = (float)myRing.frameCount(); break;
+        case 11: chan->name->setString("encode_width");  chan->value = (float)myEncW; break;
+        case 12: chan->name->setString("encode_height"); chan->value = (float)myEncH; break;
         default: chan->name->setString("decode_errors"); chan->value = (float)myDecoder.errorCount(); break;
     }
 }
@@ -367,34 +380,13 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendMenu(sp, 2, names, labels));
     }
     {
-        static const char* names[]  = { "Auto", "Nvdec", "Software" };
-        static const char* labels[] = { "Auto", "NVDEC", "Software" };
-        OP_StringParameter sp("Decoder");
-        sp.label = "Decoder";
+        static const char* names[]  = { "Full", "Half", "Quarter", "Eighth", "Sixteenth" };
+        static const char* labels[] = { "Full", "Half", "Quarter", "Eighth", "Sixteenth" };
+        OP_StringParameter sp("Encodescale");
+        sp.label = "Encode Scale";
         sp.page  = sourcePage;
-        sp.defaultValue = "Auto";
-        appended(manager->appendMenu(sp, 3, names, labels));
-    }
-    {
-        static const char* names[]  = { "Input", "Custom" };
-        static const char* labels[] = { "Follow Input", "Custom" };
-        OP_StringParameter sp("Resmode");
-        sp.label = "Encode Resolution";
-        sp.page  = sourcePage;
-        sp.defaultValue = "Input";
-        appended(manager->appendMenu(sp, 2, names, labels));
-    }
-    {
-        OP_NumericParameter np("Resolution");
-        np.label = "Resolution";
-        np.page  = sourcePage;
-        np.defaultValues[0] = 1920.0;
-        np.defaultValues[1] = 1080.0;
-        np.minValues[0] = 16.0;  np.maxValues[0] = 4096.0;
-        np.minValues[1] = 16.0;  np.maxValues[1] = 4096.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        np.clampMins[1] = true;  np.clampMaxes[1] = true;
-        appended(manager->appendWH(np));
+        sp.defaultValue = "Full";
+        appended(manager->appendMenu(sp, 5, names, labels));
     }
     {
         OP_NumericParameter np("Qp");

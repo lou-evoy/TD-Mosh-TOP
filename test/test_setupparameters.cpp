@@ -122,9 +122,7 @@ struct Expect { const char* name; const char* kind; const char* page; };
 const Expect kExpected[] = {
     { "Path",           "menu",   "Source"  },
     { "Threading",      "menu",   "Source"  },
-    { "Decoder",        "menu",   "Source"  },
-    { "Resmode",        "menu",   "Source"  },
-    { "Resolution",     "wh",     "Source"  },
+    { "Encodescale",    "menu",   "Source"  },
     { "Qp",             "int",    "Source"  },
     { "Entropy",        "menu",   "Source"  },
     { "Preview",        "menu",   "Source"  },
@@ -198,8 +196,7 @@ int main()
     check(menusOk, "every menu has non-empty entries");
 
     struct { const char* name; int n; } kMenuSizes[] = {
-        { "Path", 2 }, { "Threading", 2 }, { "Decoder", 3 },
-        { "Resmode", 2 }, { "Entropy", 2 }, { "Preview", 2 },
+        { "Path", 2 }, { "Threading", 2 }, { "Encodescale", 5 }, { "Entropy", 2 }, { "Preview", 2 },
     };
     bool sizesOk = true;
     for (const auto& want : kMenuSizes)
@@ -214,10 +211,10 @@ int main()
     }
     check(sizesOk, "every menu has the expected number of entries");
 
-    bool whOk = false;
+    bool scaleOk = false;
     for (const auto& p : mgr.pars)
-        if (p.name == "Resolution") whOk = (p.kind == "wh");
-    check(whOk, "Resolution is a WH parameter");
+        if (p.name == "Encodescale") scaleOk = (p.menu.size() == 5);
+    check(scaleOk, "Encode Scale offers five powers of two");
 
     printf("\n%s (%d failure%s)\n", failures ? "SETUPPARAMETERS IS BROKEN" : "SETUPPARAMETERS IS SOUND",
            failures, failures == 1 ? "" : "s");

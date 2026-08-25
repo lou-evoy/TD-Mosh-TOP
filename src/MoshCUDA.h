@@ -31,16 +31,18 @@ cudaError_t blit(cudaSurfaceObject_t in1,
 // NV12 is what NVENC and NVDEC speak: a full-resolution Y plane followed by a
 // half-resolution plane of interleaved U and V. Full-range BT.709 both ways, so the
 // pair round trips without a range squeeze on top of the codec's own loss.
-cudaError_t rgbaToNV12(cudaSurfaceObject_t in,
-                       uint8_t* nv12, int pitch,
-                       int width, int height,
+// Downscales while converting: the encode size is always the input divided by a power
+// of two, so each destination pixel box-averages an exact srcW/encW square.
+cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
+                       uint8_t* nv12, int pitch, int encW, int encH,
                        const pixio::Format& fmt,
                        cudaStream_t stream,
                        const char** outError);
 
-cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch,
-                       cudaSurfaceObject_t out,
-                       int width, int height,
+// Upscales back to the full output size with point sampling, so a low encode scale
+// stays honestly blocky instead of being smoothed into something the codec never made.
+cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, int encW, int encH,
+                       cudaSurfaceObject_t out, int dstW, int dstH,
                        const pixio::Format& fmt,
                        cudaStream_t stream,
                        const char** outError);

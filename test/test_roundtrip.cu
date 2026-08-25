@@ -111,7 +111,7 @@ int main()
 
     for (int f = 0; f < frames; ++f)
     {
-        mosh::rgbaToNV12(src.s, enc.inputBuffer(), enc.inputPitch(), W, H, fmt, 0, &err);
+        mosh::rgbaToNV12(src.s, W, H, enc.inputBuffer(), enc.inputPitch(), W, H, fmt, 0, &err);
         cudaStreamSynchronize(0);
 
         std::vector<uint8_t> bits;
@@ -156,7 +156,7 @@ int main()
 
     if (dec.frame())
     {
-        mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), dst.s, W, H, fmt, 0, &err);
+        mosh::nv12ToRGBA(dec.frame(), dec.framePitch(), W, H, dst.s, W, H, fmt, 0, &err);
         cudaStreamSynchronize(0);
 
         std::vector<uchar4> out((size_t)W * H);
