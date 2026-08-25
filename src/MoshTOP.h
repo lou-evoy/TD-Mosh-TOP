@@ -21,6 +21,7 @@ public:
     virtual void    execute(TOP_Output*, const OP_Inputs*, void* reserved1) override;
 
     virtual void    getErrorString(OP_String* error, void* reserved1) override;
+    virtual void    getWarningString(OP_String* warning, void* reserved1) override;
     virtual int32_t getNumInfoCHOPChans(void* reserved1) override;
     virtual void    getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan,
                                     void* reserved1) override;
@@ -64,6 +65,8 @@ private:
     int32_t             myEncW, myEncH;
 
     const char*         myError;
+    const char*         myWarning;
+    char                myMessage[192];
 };
 
 #endif

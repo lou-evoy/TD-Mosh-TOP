@@ -88,7 +88,9 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myLatencyFrames(0)
     , myEncW(0), myEncH(0)
     , myError(nullptr)
+    , myWarning(nullptr)
 {
+    myMessage[0] = 0;
     cudaStreamCreate(&myStream);
 
     // TouchDesigner drives CUDA through the runtime API, so its context is the device's
@@ -118,6 +120,7 @@ void
 MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 {
     myError = nullptr;
+    myWarning = nullptr;
     myCookCount++;
 
     myNumInputs = inputs->getNumInputs();
@@ -229,13 +232,14 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         myRing.clear();
     }
 
-    if (clamped && !myError)
+    if (clamped)
     {
-        static char buf[192];
-        snprintf(buf, sizeof(buf),
+        // Not a failure: the encoder simply cannot take the requested size, so the scale
+        // moved. A warning keeps the node running, which an error would not.
+        snprintf(myMessage, sizeof(myMessage),
                  "Encode scale adjusted to %dx%d to stay inside what the encoder accepts.",
                  encW, encH);
-        myError = buf;
+        myWarning = myMessage;
     }
 
     if (!myContext->beginCUDAOperations(nullptr))
@@ -320,6 +324,12 @@ void
 MoshTOP::getErrorString(OP_String* error, void*)
 {
     error->setString(myError ? myError : "");
+}
+
+void
+MoshTOP::getWarningString(OP_String* warning, void*)
+{
+    warning->setString(myWarning ? myWarning : "");
 }
 
 int32_t
