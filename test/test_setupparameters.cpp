@@ -120,14 +120,13 @@ void check(bool ok, const char* what)
 struct Expect { const char* name; const char* kind; const char* page; };
 
 const Expect kExpected[] = {
+    { "Path",           "menu",   "Source"  },
     { "Threading",      "menu",   "Source"  },
     { "Encodescale",    "menu",   "Source"  },
     { "Qp",             "int",    "Source"  },
     { "Entropy",        "menu",   "Source"  },
     { "Preview",        "menu",   "Source"  },
     { "Bypass",         "toggle", "Source"  },
-    { "Hold",           "float",  "Mosh"    },
-    { "Smear",          "float",  "Mosh"    },
     { "Motion",         "float",  "Mosh"    },
     { "Reset",          "pulse",  "Mosh"    },
     { "Version",        "string", "Version" },
@@ -199,7 +198,7 @@ int main()
     check(menusOk, "every menu has non-empty entries");
 
     struct { const char* name; int n; } kMenuSizes[] = {
-        { "Threading", 2 }, { "Encodescale", 5 }, { "Entropy", 2 }, { "Preview", 2 },
+        { "Threading", 2 }, { "Path", 2 }, { "Encodescale", 5 }, { "Entropy", 2 }, { "Preview", 2 },
     };
     bool sizesOk = true;
     for (const auto& want : kMenuSizes)

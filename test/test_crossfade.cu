@@ -1,0 +1,132 @@
+#include "VectorPath.h"
+#include "MoshCUDA.h"
+
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <cmath>
+
+using namespace mosh;
+
+static const int W = 640, H = 384;
+static int failures = 0;
+
+static void check(bool ok, const char* what)
+{
+    printf("  %-4s %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) ++failures;
+}
+
+struct Img
+{
+    cudaArray_t arr = nullptr;
+    cudaSurfaceObject_t s = 0;
+    void make()
+    {
+        cudaChannelFormatDesc cd = cudaCreateChannelDesc<uchar4>();
+        cudaMallocArray(&arr, &cd, W, H, cudaArraySurfaceLoadStore);
+        cudaResourceDesc rd; memset(&rd, 0, sizeof(rd));
+        rd.resType = cudaResourceTypeArray; rd.res.array.array = arr;
+        cudaCreateSurfaceObject(&s, &rd);
+    }
+    void upload(const std::vector<uchar4>& px)
+    {
+        cudaMemcpy2DToArray(arr, 0, 0, px.data(), W * 4, W * 4, H, cudaMemcpyHostToDevice);
+    }
+};
+
+static void pattern(std::vector<uchar4>& px, int dx, int dy, int tint)
+{
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            const int sx = x - dx, sy = y - dy;
+            const int v = (((sx >> 3) * 37 + (sy >> 3) * 91) & 255);
+            const int w = ((sx * 7 + sy * 13) & 63);
+            px[(size_t)y * W + x] = make_uchar4(
+                (unsigned char)v, (unsigned char)(255 - v),
+                (unsigned char)((w * 4 + tint) & 255), 255);
+        }
+}
+
+int main()
+{
+    cuInit(0);
+    CUdevice dev; cuDeviceGet(&dev, 0);
+    CUcontext ctx = nullptr;
+    cuDevicePrimaryCtxRetain(&ctx, dev);
+    cuCtxSetCurrent(ctx);
+
+    pixio::Format fmt;
+    fmt.prec = pixio::Prec::U8; fmt.sem = pixio::Sem::RGBA; fmt.nch = 4; fmt.bytes = 4;
+    cudaStream_t stream; cudaStreamCreate(&stream);
+
+    Img a, b, out; a.make(); b.make(); out.make();
+    std::vector<uchar4> pa((size_t)W * H), pb((size_t)W * H);
+
+    printf("Motion Source crossfade, %dx%d\n\n", W, H);
+    printf("  input 1 moves +8 across, input 2 moves +6 down\n\n");
+
+    VectorPath vp;
+    const char* err = nullptr;
+    const bool opened = vp.open(ctx, W, H, &err);
+    if (!opened) printf("       %s\n", err ? err : "?");
+    check(opened, "the vector path opens");
+    if (!opened) return 1;
+
+    std::vector<float2> field((size_t)vp.blocksX() * vp.blocksY());
+
+    auto runAt = [&](float source, double* mx, double* my) {
+        VectorParams p;
+        p.source = source;
+        p.scale = 1.0f;
+        p.reset = true;
+        // Several cooks with a constant per-frame shift, so the measurement settles and
+        // does not read the reference left behind by the previous setting.
+        for (int f = 0; f < 5; ++f)
+        {
+            pattern(pa, f * 8, 0, 0);
+            pattern(pb, 0, f * 6, 128);
+            a.upload(pa); b.upload(pb);
+            p.reset = (f == 0);
+            vp.render(a.s, W, H, b.s, W, H, out.s, W, H, fmt, p, stream, &err);
+            cudaStreamSynchronize(stream);
+            if (!vp.measure(true, p, stream, &err))
+            { printf("       measure: %s\n", err ? err : "?"); return false; }
+            cudaStreamSynchronize(stream);
+        }
+        cudaMemcpy(field.data(), vp.field(), field.size() * sizeof(float2),
+                   cudaMemcpyDeviceToHost);
+        double sx = 0, sy = 0;
+        for (const float2& v : field) { sx += v.x; sy += v.y; }
+        *mx = sx / field.size();
+        *my = sy / field.size();
+        return true;
+    };
+
+    const float sources[] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    double mx[5] = {}, my[5] = {};
+    for (int i = 0; i < 5; ++i)
+    {
+        if (!runAt(sources[i], &mx[i], &my[i])) return 1;
+        printf("       source %.2f -> mean field %+6.2f, %+6.2f\n", sources[i], mx[i], my[i]);
+    }
+
+    check(fabs(mx[0] + 8.0) < 1.5 && fabs(my[0]) < 1.5,
+          "at 0 the field is input 1's motion");
+    check(fabs(mx[4]) < 1.5 && fabs(my[4] + 6.0) < 1.5,
+          "at 1 the field is input 2's motion");
+    check(fabs(mx[2] + 4.0) < 1.5 && fabs(my[2] + 3.0) < 1.5,
+          "at 0.5 the field is the average of the two, not one or the other");
+
+    bool monotonic = true;
+    for (int i = 1; i < 5; ++i)
+        if (mx[i] < mx[i - 1] - 0.5 || my[i] > my[i - 1] + 0.5) monotonic = false;
+    check(monotonic, "the field moves smoothly from one input to the other");
+
+    printf("\n%s (%d failure%s)\n", failures ? "CROSSFADE IS BROKEN" : "CROSSFADE SOUND",
+           failures, failures == 1 ? "" : "s");
+    return failures ? 1 : 0;
+}

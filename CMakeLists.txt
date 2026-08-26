@@ -42,6 +42,7 @@ set(MOSH_SOURCES
     src/Pipeline.cpp
     src/Scheduler.cpp
     src/NvMotion.cpp
+    src/VectorPath.cu
 )
 
 add_library(MoshTOP SHARED ${MOSH_SOURCES})

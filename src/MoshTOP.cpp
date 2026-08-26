@@ -82,6 +82,8 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myCudaCtx(nullptr)
     , myHaveFailed(false)
     , myProbed(false)
+    , myVectorReady(false)
+    , myVecW(0), myVecH(0)
     , myPipelineReady(false)
     , myFramesOut(0)
     , myPipelineMs(0.0)
@@ -155,19 +157,20 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const bool cabac  = inputs->getParInt("Entropy") == 0;
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
     const bool async  = inputs->getParInt("Threading") != 0;
+    const bool vectorPath = inputs->getParInt("Path") != 0;
+
+    mosh::VectorParams vp;
+    vp.source = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
+    vp.scale  = 1.0f;
+    vp.reset  = inputs->getParInt("Reset") != 0;
 
     mosh::MoshParams mp;
     // Every slider is clean at 0 and continuous: no probabilities, so a partial value
     // means less effect rather than an occasional full reset.
-    const double hold   = std::clamp(inputs->getParDouble("Hold"), 0.0, 1.0);
-    const double smear  = std::clamp(inputs->getParDouble("Smear"), 0.0, 1.0);
 
-    // Hold is how long the reference persists: two frames at 0, growing smoothly, and
-    // never refreshing at 1. One dial for the whole axis that Rhythm used to share.
-    if (hold >= 0.999) mp.holdFrames = 0;
-    else               mp.holdFrames = 2 + (int)(hold * hold * 238.0 + 0.5);
-
-    mp.repeat = 1.0f + (float)(smear * 3.0);
+    // The reference is always held: it was the only setting worth using, and the
+    // periodic refresh below it was the stutter.
+    mp.holdFrames = 0;
     mp.motion = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
     mp.forceRefresh = inputs->getParInt("Reset") != 0;
     mp.frame = myCookCount;
@@ -196,7 +199,36 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     if (!aOut)
         return;
 
-    const bool wantPipeline = !bypass && encW > 0 && encH > 0 && myCudaCtx != nullptr;
+    const bool engineOk = !bypass && encW > 0 && encH > 0 && myCudaCtx != nullptr;
+    const bool wantVector = engineOk && vectorPath;
+    const bool wantPipeline = engineOk && !vectorPath;
+
+    if (wantVector)
+    {
+        if (!myVector.isOpen() || myVecW != encW || myVecH != encH)
+        {
+            const char* e = nullptr;
+            if (myVector.open(myCudaCtx, encW, encH, &e))
+            {
+                myVecW = encW; myVecH = encH; myVectorReady = true;
+            }
+            else
+            {
+                myError = e ? e : "The vector path could not start.";
+                myVector.close();
+                myVectorReady = false;
+                myVecW = myVecH = 0;
+            }
+        }
+        if (myPipeline.isOpen()) { myPipeline.close(); myPipelineReady = false; }
+    }
+    else if (myVector.isOpen())
+    {
+        myVector.close();
+        myVectorReady = false;
+        myVecW = myVecH = 0;
+    }
+
     if (wantPipeline)
     {
         myPipeline.setAsync(async);
@@ -265,9 +297,22 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     int outPitch = 0;
     const uint8_t* decoded = myPipelineReady ? myPipeline.output(&outPitch) : nullptr;
+    bool vectorRendered = false;
+
+    if (myVectorReady)
+    {
+        mosh::VectorPath& v = myVector;
+        v.render(chosen, myIn1W, myIn1H,
+                 myInput2Surface, myIn2W, myIn2H,
+                 myOutputSurface, info.textureDesc.width, info.textureDesc.height,
+                 fmt, vp, myStream, &cudaError);
+        vectorRendered = true;
+    }
+
     bool staged = false;
 
-    if (myPipelineReady)
+    if (vectorRendered) { }
+    else if (myPipelineReady)
     {
         if (decoded)
         {
@@ -313,6 +358,13 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     // Outside the bracket: Sync runs the codec here and waits for it, Async hands it to
     // the worker and returns. Either way it must not happen inside begin/endCUDAOperations,
     // which is a GPU-to-GPU semaphore the cook thread must never wait on.
+    if (myVectorReady)
+    {
+        const char* e = nullptr;
+        if (!myVector.measure(myInput2Surface != 0, vp, myStream, &e) && e && !myError)
+            myError = e;
+    }
+
     if (myPipelineReady)
         myPipeline.setMosh(mp);
     if (myPipelineReady && staged)
@@ -366,10 +418,10 @@ MoshTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         case 13: chan->name->setString("decode_errors"); chan->value = (float)myPipeline.decodeErrors(); break;
         case 14: chan->name->setString("dropped_frames"); chan->value = (float)myPipeline.dropped(); break;
         case 15: chan->name->setString("async");          chan->value = myPipeline.isAsync() ? 1.0f : 0.0f; break;
-        case 16: chan->name->setString("headers_match");  chan->value = myPipeline.headersMatch() ? 1.0f : 0.0f; break;
-        case 17: chan->name->setString("nals_emitted");   chan->value = (float)myPipeline.lastEmit().nalsEmitted; break;
-        case 18: chan->name->setString("idrs_killed");    chan->value = (float)myPipeline.lastEmit().idrsKilled; break;
-        default: chan->name->setString("from_stream2");   chan->value = (float)myPipeline.lastEmit().fromStream1; break;
+        case 16: chan->name->setString("vector_frames");  chan->value = (float)myVector.frames(); break;
+        case 17: chan->name->setString("mv_blocks_x");    chan->value = (float)(myVectorReady ? myVector.blocksX() : 0); break;
+        case 18: chan->name->setString("mv_blocks_y");    chan->value = (float)(myVectorReady ? myVector.blocksY() : 0); break;
+        default: chan->name->setString("vector_path");    chan->value = myVectorReady ? 1.0f : 0.0f; break;
     }
 }
 
@@ -394,6 +446,15 @@ void
 MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
 {
     const char* sourcePage = "Source";
+    {
+        static const char* names[]  = { "Bitstream", "Vector" };
+        static const char* labels[] = { "Bitstream", "Vector" };
+        OP_StringParameter sp("Path");
+        sp.label = "Path";
+        sp.page  = sourcePage;
+        sp.defaultValue = "Vector";
+        appended(manager->appendMenu(sp, 2, names, labels));
+    }
     {
         static const char* names[]  = { "Sync", "Async" };
         static const char* labels[] = { "Sync", "Async" };
@@ -448,26 +509,6 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendToggle(np));
     }
     const char* moshPage = "Mosh";
-    {
-        OP_NumericParameter np("Hold");
-        np.label = "Hold Reference";
-        np.page  = moshPage;
-        np.defaultValues[0] = 1.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Smear");
-        np.label = "Motion Gain";
-        np.page  = moshPage;
-        np.defaultValues[0] = 0.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendFloat(np));
-    }
     {
         OP_NumericParameter np("Motion");
         np.label = "Motion Source";

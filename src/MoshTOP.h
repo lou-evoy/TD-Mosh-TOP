@@ -5,6 +5,7 @@
 #include "cuda_runtime.h"
 #include "MoshCUDA.h"
 #include "Pipeline.h"
+#include "VectorPath.h"
 #include <vector>
 
 using namespace TD;
@@ -45,6 +46,9 @@ private:
 
     CUcontext           myCudaCtx;
     mosh::Pipeline      myPipeline;
+    mosh::VectorPath    myVector;
+    bool                myVectorReady;
+    int32_t             myVecW, myVecH;
 
     mosh::EncoderConfig myOpenConfig;
     mosh::EncoderConfig myFailedConfig;
