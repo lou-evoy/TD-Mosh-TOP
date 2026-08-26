@@ -49,6 +49,7 @@ private:
     mosh::VectorPath    myVector;
     bool                myVectorReady;
     int32_t             myVecW, myVecH;
+    int32_t             myAppliedPath;
 
     mosh::EncoderConfig myOpenConfig;
     mosh::EncoderConfig myFailedConfig;

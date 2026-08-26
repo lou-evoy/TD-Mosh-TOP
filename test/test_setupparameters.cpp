@@ -31,6 +31,7 @@ struct Appended
     std::string name;
     std::string label;
     std::string page;
+    std::string help;
     std::vector<std::string> menu;
     int size = 1;
 };
@@ -47,6 +48,7 @@ public:
         a.name  = np.name  ? np.name  : "";
         a.label = np.label ? np.label : "";
         a.page  = np.page  ? np.page  : "";
+        a.help  = np.help  ? np.help  : "";
         pars.push_back(a);
         return OP_ParAppendResult::Success;
     }
@@ -57,6 +59,7 @@ public:
         a.name  = sp.name  ? sp.name  : "";
         a.label = sp.label ? sp.label : "";
         a.page  = sp.page  ? sp.page  : "";
+        a.help  = sp.help  ? sp.help  : "";
         pars.push_back(a);
         return OP_ParAppendResult::Success;
     }
@@ -261,6 +264,19 @@ int main()
         }
     }
 #endif
+
+    // Help text is the only thing explaining which path a control belongs to, so a
+    // parameter without it is a parameter nobody can interpret.
+    {
+        int missing = 0;
+        for (const auto& p : mgr.pars)
+            if (p.name != "Version" && p.help.empty())
+            {
+                printf("       %s has no help text\n", p.name.c_str());
+                ++missing;
+            }
+        check(missing == 0, "every control carries help text saying what it does");
+    }
 
 
     printf("\n%s (%d failure%s)\n", failures ? "SETUPPARAMETERS IS BROKEN" : "SETUPPARAMETERS IS SOUND",

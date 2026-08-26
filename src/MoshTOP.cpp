@@ -84,6 +84,7 @@ MoshTOP::MoshTOP(const OP_NodeInfo* info, TOP_Context* context)
     , myProbed(false)
     , myVectorReady(false)
     , myVecW(0), myVecH(0)
+    , myAppliedPath(-1)
     , myPipelineReady(false)
     , myFramesOut(0)
     , myPipelineMs(0.0)
@@ -113,9 +114,25 @@ MoshTOP::~MoshTOP()
 }
 
 void
-MoshTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs*, void*)
+MoshTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs* inputs, void*)
 {
     ginfo->cookEveryFrame = true;
+
+    // Grey out what the selected path cannot use. enablePar is the only way to do this:
+    // there is no enable field on OP_NumericParameter to set at append time. It is called
+    // only when the path actually changes, not every cook, because this is the call that
+    // deadlocked TouchDesigner on the other two nodes when a full parameter reset was
+    // undone, and calling it rarely keeps the exposure small.
+    if (!inputs) return;
+    const int path = inputs->getParInt("Path");
+    if (path == myAppliedPath) return;
+    myAppliedPath = path;
+
+    const bool vector = (path != 0);
+    inputs->enablePar("Content", vector);
+    inputs->enablePar("Mosh", vector);
+    inputs->enablePar("Qp", !vector);
+    inputs->enablePar("Entropy", !vector);
 }
 
 void
@@ -452,6 +469,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         static const char* names[]  = { "Bitstream", "Vector" };
         static const char* labels[] = { "Bitstream", "Vector" };
         OP_StringParameter sp("Path");
+        sp.help = "Bitstream re-encodes and moshes the H.264 stream, which carries colour across with the motion. Vector extracts motion vectors and warps instead, keeping each source's own colour.";
         sp.label = "Path";
         sp.page  = sourcePage;
         sp.defaultValue = "Vector";
@@ -461,6 +479,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         static const char* names[]  = { "Sync", "Async" };
         static const char* labels[] = { "Sync", "Async" };
         OP_StringParameter sp("Threading");
+        sp.help = "Sync runs the codec on the cook thread and is reproducible. Async runs it on a worker and never blocks the cook.";
         sp.label = "Threading";
         sp.page  = sourcePage;
         sp.defaultValue = "Sync";
@@ -470,6 +489,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         static const char* names[]  = { "Full", "Half", "Quarter", "Eighth", "Sixteenth" };
         static const char* labels[] = { "Full", "Half", "Quarter", "Eighth", "Sixteenth" };
         OP_StringParameter sp("Encodescale");
+        sp.help = "Resolution the effect works at, as a fraction of the input. Lower is coarser and cheaper, and the block structure becomes part of the look.";
         sp.label = "Encode Scale";
         sp.page  = sourcePage;
         sp.defaultValue = "Full";
@@ -479,6 +499,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         static const char* names[]  = { "Input1", "Input2" };
         static const char* labels[] = { "Input 1", "Input 2" };
         OP_StringParameter sp("Preview");
+        sp.help = "Which input reaches the output when the effect is bypassed.";
         sp.label = "Preview";
         sp.page  = sourcePage;
         sp.defaultValue = "Input1";
@@ -486,6 +507,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     {
         OP_NumericParameter np("Bypass");
+        np.help = "Passes input 1 through and shuts the pipeline down.";
         np.label = "Bypass";
         np.page  = sourcePage;
         np.defaultValues[0] = 0.0;
@@ -494,6 +516,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     const char* moshPage = "Mosh";
     {
         OP_NumericParameter np("Motion");
+        np.help = "Whose movement drives the effect. 0 is input 1, 1 is input 2, and everything between is the two motion fields averaged.";
         np.label = "Motion Source";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
@@ -504,6 +527,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     {
         OP_NumericParameter np("Content");
+        np.help = "Whose pixels are fed back in. Separate from Motion Source, so input 2's motion over input 1's pixels and a crossfade to input 2 are different controls. Vector path only.";
         np.label = "Content Source";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
@@ -514,6 +538,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     {
         OP_NumericParameter np("Mosh");
+        np.help = "How far the picture may drift from what the inputs show. 0 returns the input exactly; higher lets the warp accumulate. Vector path only.";
         np.label = "Mosh";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
@@ -524,6 +549,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     {
         OP_NumericParameter np("Reset");
+        np.help = "Reseeds from input 1 immediately.";
         np.label = "Reset";
         np.page  = moshPage;
         appended(manager->appendPulse(np));
@@ -532,6 +558,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     const char* bitstreamPage = "Bitstream";
     {
         OP_NumericParameter np("Qp");
+        np.help = "Quantiser for the encoder. Lower is cleaner, higher is blockier. Bitstream path only.";
         np.label = "QP";
         np.page  = bitstreamPage;
         np.defaultValues[0] = 23.0;
@@ -544,6 +571,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         static const char* names[]  = { "Cabac", "Cavlc" };
         static const char* labels[] = { "CABAC", "CAVLC" };
         OP_StringParameter sp("Entropy");
+        sp.help = "CABAC is smaller and faster. CAVLC is larger but its slice data is parseable. Bitstream path only.";
         sp.label = "Entropy Coding";
         sp.page  = bitstreamPage;
         sp.defaultValue = "Cabac";
