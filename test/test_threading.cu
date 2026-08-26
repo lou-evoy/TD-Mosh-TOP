@@ -84,7 +84,7 @@ int main()
         {
             cudaMemcpy2DToArray(arr, 0, 0, frames[f % 4].data(), W * 4, W * 4, H,
                                 cudaMemcpyHostToDevice);
-            mosh::rgbaToNV12(surf, W, H, pipe.stagingBuffer(), pipe.stagingPitch(),
+            mosh::rgbaToNV12(surf, W, H, pipe.stagingBuffer(0), pipe.stagingPitch(0),
                              W, H, fmt, stream, &err);
             pipe.submit(stream, &err);
 
@@ -132,7 +132,7 @@ int main()
             const uint8_t* out = pipe.output(&pitch);
             if (out) pipe.outputRead(stream);
             if (pipe.canStage())
-                mosh::rgbaToNV12(surf, W, H, pipe.stagingBuffer(), pipe.stagingPitch(),
+                mosh::rgbaToNV12(surf, W, H, pipe.stagingBuffer(0), pipe.stagingPitch(0),
                                  W, H, fmt, stream, &err);
 
             const auto t0 = Clk::now();
