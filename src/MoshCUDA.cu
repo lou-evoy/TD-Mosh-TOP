@@ -130,8 +130,7 @@ __global__ void toNV12Kernel(cudaSurfaceObject_t in, int srcW, int srcH,
 
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void fromNV12Kernel(const uint8_t* nv12, int pitch, int encW, int encH,
-                               cudaSurfaceObject_t out, int dstW, int dstH,
-                               cudaSurfaceObject_t clean, float amount)
+                               cudaSurfaceObject_t out, int dstW, int dstH)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -155,15 +154,6 @@ __global__ void fromNV12Kernel(const uint8_t* nv12, int pitch, int encW, int enc
     c.y = clamp01(Y - 0.1873f * U - 0.4681f * V);
     c.z = clamp01(Y + 1.8556f * U);
     c.w = 1.0f;
-
-    if (amount < 1.0f && clean)
-    {
-        const float4 s = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(clean, x, y));
-        c.x = s.x + (c.x - s.x) * amount;
-        c.y = s.y + (c.y - s.y) * amount;
-        c.z = s.z + (c.z - s.z) * amount;
-        c.w = s.w + (c.w - s.w) * amount;
-    }
     pixio::writePixel<PX>(out, x, y, pixio::encode<PREC, SEM, PX>(c));
 }
 
@@ -191,7 +181,6 @@ cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
 
 cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, int encW, int encH,
                        cudaSurfaceObject_t out, int dstW, int dstH,
-                       cudaSurfaceObject_t clean, float amount,
                        const pixio::Format& fmt, cudaStream_t stream,
                        const char** outError)
 {
@@ -201,7 +190,7 @@ cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, int encW, int encH,
     dim3 b(16, 16, 1);
     dim3 g((dstW + b.x - 1) / b.x, (dstH + b.y - 1) / b.y, 1);
 
-    #define MOSH_FROM(PREC, SEM, WORD)                                                           { fromNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(nv12, pitch, encW, encH,                                           out, dstW, dstH, clean, amount); break; }
+    #define MOSH_FROM(PREC, SEM, WORD)                                                           { fromNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(nv12, pitch, encW, encH,                                                       out, dstW, dstH); break; }
     PIXIO_DISPATCH_FORMAT(fmt, MOSH_FROM)
     #undef MOSH_FROM
 

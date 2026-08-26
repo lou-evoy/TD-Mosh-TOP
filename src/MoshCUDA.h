@@ -41,13 +41,8 @@ cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
 
 // Upscales back to the full output size with point sampling, so a low encode scale
 // stays honestly blocky instead of being smoothed into something the codec never made.
-// Blends the decoded frame against the live input on the way out. Mosh Amount is a
-// crossfade rather than a scaling of the effect parameters: scaling those makes a partial
-// setting mean "reset the picture now and then", which reads as periodic wipes. A
-// crossfade is smooth, immediate and holds no state.
 cudaError_t nv12ToRGBA(const uint8_t* nv12, int pitch, int encW, int encH,
                        cudaSurfaceObject_t out, int dstW, int dstH,
-                       cudaSurfaceObject_t clean, float amount,
                        const pixio::Format& fmt,
                        cudaStream_t stream,
                        const char** outError);

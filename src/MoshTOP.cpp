@@ -161,7 +161,6 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     // means less effect rather than an occasional full reset.
     const double hold   = std::clamp(inputs->getParDouble("Hold"), 0.0, 1.0);
     const double smear  = std::clamp(inputs->getParDouble("Smear"), 0.0, 1.0);
-    const float  amount = (float)std::clamp(inputs->getParDouble("Moshamount"), 0.0, 1.0);
 
     // Hold is how long the reference persists: two frames at 0, growing smoothly, and
     // never refreshing at 1. One dial for the whole axis that Rhythm used to share.
@@ -170,7 +169,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     mp.repeat = 1.0f + (float)(smear * 3.0);
     mp.motion = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
-    mp.forceRefresh = inputs->getParInt("Refresh") != 0;
+    mp.forceRefresh = inputs->getParInt("Reset") != 0;
     mp.frame = myCookCount;
     mp.seed  = 0x5eed1234u;
 
@@ -274,7 +273,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         {
             mosh::nv12ToRGBA(decoded, outPitch, encW, encH, myOutputSurface,
                              info.textureDesc.width, info.textureDesc.height,
-                             chosen, amount, fmt, myStream, &cudaError);
+                             fmt, myStream, &cudaError);
             myPipeline.outputRead(myStream);
         }
         else
@@ -396,15 +395,6 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
 {
     const char* sourcePage = "Source";
     {
-        static const char* names[]  = { "Bitstream", "Vector" };
-        static const char* labels[] = { "Bitstream", "Vector" };
-        OP_StringParameter sp("Path");
-        sp.label = "Path";
-        sp.page  = sourcePage;
-        sp.defaultValue = "Bitstream";
-        appended(manager->appendMenu(sp, 2, names, labels));
-    }
-    {
         static const char* names[]  = { "Sync", "Async" };
         static const char* labels[] = { "Sync", "Async" };
         OP_StringParameter sp("Threading");
@@ -460,9 +450,9 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     const char* moshPage = "Mosh";
     {
         OP_NumericParameter np("Hold");
-        np.label = "Hold";
+        np.label = "Hold Reference";
         np.page  = moshPage;
-        np.defaultValues[0] = 0.0;
+        np.defaultValues[0] = 1.0;
         np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
         np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
         np.clampMins[0] = true;  np.clampMaxes[0] = true;
@@ -470,7 +460,7 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
     {
         OP_NumericParameter np("Smear");
-        np.label = "Smear";
+        np.label = "Motion Gain";
         np.page  = moshPage;
         np.defaultValues[0] = 0.0;
         np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
@@ -489,18 +479,8 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendFloat(np));
     }
     {
-        OP_NumericParameter np("Moshamount");
-        np.label = "Mosh Amount";
-        np.page  = moshPage;
-        np.defaultValues[0] = 1.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Refresh");
-        np.label = "Refresh";
+        OP_NumericParameter np("Reset");
+        np.label = "Reset";
         np.page  = moshPage;
         appended(manager->appendPulse(np));
     }
