@@ -80,7 +80,7 @@ __device__ __forceinline__ float lumaOf(float4 c)
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void toNV12Kernel(cudaSurfaceObject_t in, int srcW, int srcH,
                              uint8_t* nv12, int pitch, int encW, int encH,
-                             int stepX, int stepY)
+                             int stepX, int stepY, float chromaScale)
 {
     const int cx = blockIdx.x * blockDim.x + threadIdx.x;
     const int cy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -121,8 +121,8 @@ __global__ void toNV12Kernel(cudaSurfaceObject_t in, int srcW, int srcH,
         }
 
     const float invC = (nChroma > 0) ? (1.0f / (float)nChroma) : 0.0f;
-    const float U = clamp01(sumU * invC + 0.5f);
-    const float V = clamp01(sumV * invC + 0.5f);
+    const float U = clamp01(sumU * invC * chromaScale + 0.5f);
+    const float V = clamp01(sumV * invC * chromaScale + 0.5f);
     uint8_t* uv = uvPlane + (size_t)cy * pitch + cx * 2;
     uv[0] = (uint8_t)(U * 255.0f + 0.5f);
     uv[1] = (uint8_t)(V * 255.0f + 0.5f);
@@ -160,7 +160,7 @@ __global__ void fromNV12Kernel(const uint8_t* nv12, int pitch, int encW, int enc
 cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
                        uint8_t* nv12, int pitch, int encW, int encH,
                        const pixio::Format& fmt, cudaStream_t stream,
-                       const char** outError)
+                       const char** outError, float chromaScale)
 {
     if (outError) *outError = nullptr;
     if (!in || !nv12 || encW <= 0 || encH <= 0 || srcW <= 0 || srcH <= 0) return cudaSuccess;
@@ -171,7 +171,7 @@ cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
     dim3 b(16, 16, 1);
     dim3 g(((encW + 1) / 2 + b.x - 1) / b.x, ((encH + 1) / 2 + b.y - 1) / b.y, 1);
 
-    #define MOSH_TO(PREC, SEM, WORD)                                                             { toNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(in, srcW, srcH, nv12,                                                pitch, encW, encH, stepX, stepY); break; }
+    #define MOSH_TO(PREC, SEM, WORD)                                                             { toNV12Kernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(in, srcW, srcH, nv12,                                    pitch, encW, encH, stepX, stepY, chromaScale); break; }
     PIXIO_DISPATCH_FORMAT(fmt, MOSH_TO)
     #undef MOSH_TO
 

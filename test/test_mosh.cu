@@ -172,6 +172,77 @@ int main()
         check(r1.errors == 0, "the crossfade path leaves the bitstream untouched");
     }
 
+    // Color Transfer works by pulling a stream's chroma toward neutral before it is
+    // encoded, so its chroma residual is almost nothing and a splice moves the other
+    // picture's colour instead of correcting it. Test that mechanism directly: encode and
+    // decode one strongly coloured source at each setting and look at the chroma that
+    // comes back. Measuring the spliced look instead needs content whose residual is both
+    // large and steady, and two attempts at synthesising that measured the pattern rather
+    // than the feature.
+    {
+        Src img; img.make();
+        Src dec; dec.make();
+        std::vector<uchar4> src((size_t)W * H), got((size_t)W * H);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+            {
+                const int t = ((x >> 4) + (y >> 4)) & 1;
+                src[(size_t)y * W + x] = make_uchar4(t ? 230 : 40, 60, t ? 40 : 200, 255);
+            }
+        img.upload(src);
+
+        auto chromaAfter = [&](float scale, double* meanChroma, double* fromSource) {
+            NvEnc enc; NvDec d;
+            const char* e = nullptr;
+            if (!enc.open(ctx, cfg, &e)) return false;
+            if (!d.open(ctx, W, H, &e)) return false;
+            std::vector<uint8_t> header, bits;
+            enc.sequenceHeader(header, &e);
+            d.submit(header.data(), header.size(), &e);
+            for (int f = 0; f < 4; ++f)
+            {
+                mosh::rgbaToNV12(img.s, W, H, enc.inputBuffer(), enc.inputPitch(),
+                                 W, H, fmt, stream, &e, scale);
+                cudaStreamSynchronize(stream);
+                if (!enc.encode(false, bits, &e)) return false;
+                d.submit(bits.data(), bits.size(), &e);
+                cudaStreamSynchronize(stream);
+            }
+            if (!d.frame()) return false;
+            mosh::nv12ToRGBA(d.frame(), d.framePitch(), W, H, dec.s, W, H, fmt, stream, &e);
+            cudaStreamSynchronize(stream);
+            cudaMemcpy2DFromArray(got.data(), W * 4, dec.arr, 0, 0, W * 4, H,
+                                  cudaMemcpyDeviceToHost);
+
+            double chroma = 0.0, diff = 0.0;
+            for (size_t k = 0; k < got.size(); ++k)
+            {
+                const double r = got[k].x, g = got[k].y, bl = got[k].z;
+                const double Y = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+                chroma += (fabs(r - Y) + fabs(bl - Y)) * 0.5;
+
+                const double sr = src[k].x, sg = src[k].y, sb = src[k].z;
+                const double sY = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+                diff += (fabs((r - Y) - (sr - sY)) + fabs((bl - Y) - (sb - sY))) * 0.5;
+            }
+            *meanChroma = chroma / got.size();
+            *fromSource = diff / got.size();
+            return true;
+        };
+
+        double c1 = 0, d1 = 0, c0 = 0, d0 = 0;
+        if (chromaAfter(1.0f, &c1, &d1) && chromaAfter(0.0f, &c0, &d0))
+        {
+            printf("  transfer 1: decoded chroma %.1f, %.1f from the source's chroma\n", c1, d1);
+            printf("  transfer 0: decoded chroma %.1f, %.1f from the source's chroma\n", c0, d0);
+            check(d1 < 6.0, "at 1 the stream carries the source's chroma through");
+            check(c0 < 3.0, "at 0 the stream is encoded with no chroma to carry");
+            check(c0 < c1 * 0.1, "the slider really does remove the chroma, not just dim it");
+        }
+        else check(false, "the chroma runs completed");
+    }
+
+
 
     printf("\n%s (%d failure%s)\n", failures ? "MOSH IS BROKEN" : "MOSH SOUND",
            failures, failures == 1 ? "" : "s");

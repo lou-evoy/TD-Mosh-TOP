@@ -33,11 +33,17 @@ cudaError_t blit(cudaSurfaceObject_t in1,
 // pair round trips without a range squeeze on top of the codec's own loss.
 // Downscales while converting: the encode size is always the input divided by a power
 // of two, so each destination pixel box-averages an exact srcW/encW square.
+// chromaScale pulls U and V toward neutral on the way in. Encoding a stream with
+// neutral chroma makes its chroma residual almost nothing, so when its P-frames are
+// spliced onto another picture they move that picture's colour instead of correcting it
+// toward their own. That is how the colour is kept from crossing over without touching
+// the entropy-coded slice data.
 cudaError_t rgbaToNV12(cudaSurfaceObject_t in, int srcW, int srcH,
                        uint8_t* nv12, int pitch, int encW, int encH,
                        const pixio::Format& fmt,
                        cudaStream_t stream,
-                       const char** outError);
+                       const char** outError,
+                       float chromaScale = 1.0f);
 
 // Upscales back to the full output size with point sampling, so a low encode scale
 // stays honestly blocky instead of being smoothed into something the codec never made.

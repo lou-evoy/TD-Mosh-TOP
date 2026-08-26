@@ -132,6 +132,7 @@ MoshTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs* inputs, void*)
     inputs->enablePar("Content", vector);
     inputs->enablePar("Mosh", vector);
     inputs->enablePar("Qp", !vector);
+    inputs->enablePar("Colortransfer", !vector);
     inputs->enablePar("Entropy", !vector);
 }
 
@@ -175,6 +176,8 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const int  qp     = std::clamp(inputs->getParInt("Qp"), 0, 51);
     const bool async  = inputs->getParInt("Threading") != 0;
     const bool vectorPath = inputs->getParInt("Path") != 0;
+    const float colorTransfer =
+        (float)std::clamp(inputs->getParDouble("Colortransfer"), 0.0, 1.0);
 
     mosh::VectorParams vp;
     vp.source = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
@@ -357,7 +360,7 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
             if (wantStream1)
                 mosh::rgbaToNV12(myInput2Surface, myIn2W, myIn2H,
                                  myPipeline.stagingBuffer(1), myPipeline.stagingPitch(1),
-                                 encW, encH, fmt, myStream, &cudaError);
+                                 encW, encH, fmt, myStream, &cudaError, colorTransfer);
             myPipeline.setStream1Active(wantStream1);
             staged = true;
         }
@@ -556,6 +559,19 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
 
     const char* bitstreamPage = "Bitstream";
+    {
+        OP_NumericParameter np("Colortransfer");
+        np.label = "Color Transfer";
+        np.help  = "How much of input 2's colour is allowed to cross over with its motion. "
+                   "At 0 input 2's motion moves input 1's pixels and the colour stays "
+                   "input 1's. Bitstream path only.";
+        np.page  = bitstreamPage;
+        np.defaultValues[0] = 1.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
     {
         OP_NumericParameter np("Qp");
         np.help = "Quantiser for the encoder. Lower is cleaner, higher is blockier. Bitstream path only.";

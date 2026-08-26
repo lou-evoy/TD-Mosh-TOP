@@ -132,6 +132,7 @@ const Expect kExpected[] = {
     { "Content",        "float",  "Mosh"    },
     { "Mosh",           "float",  "Mosh"    },
     { "Reset",          "pulse",  "Mosh"    },
+    { "Colortransfer",  "float",  "Bitstream" },
     { "Qp",             "int",    "Bitstream" },
     { "Entropy",        "menu",   "Bitstream" },
     { "Version",        "string", "Version" },
