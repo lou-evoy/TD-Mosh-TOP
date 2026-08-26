@@ -161,8 +161,10 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     mosh::VectorParams vp;
     vp.source = (float)std::clamp(inputs->getParDouble("Motion"), 0.0, 1.0);
-    vp.scale  = 1.0f;
-    vp.reset  = inputs->getParInt("Reset") != 0;
+    vp.content = (float)std::clamp(inputs->getParDouble("Content"), 0.0, 1.0);
+    vp.mosh    = (float)std::clamp(inputs->getParDouble("Mosh"), 0.0, 1.0);
+    vp.scale   = 1.0f;
+    vp.reset   = inputs->getParInt("Reset") != 0;
 
     mosh::MoshParams mp;
     // Every slider is clean at 0 and continuous: no probabilities, so a partial value
@@ -474,25 +476,6 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendMenu(sp, 5, names, labels));
     }
     {
-        OP_NumericParameter np("Qp");
-        np.label = "QP";
-        np.page  = sourcePage;
-        np.defaultValues[0] = 23.0;
-        np.minValues[0] = 0.0;   np.maxValues[0] = 51.0;
-        np.minSliders[0] = 0.0;  np.maxSliders[0] = 51.0;
-        np.clampMins[0] = true;  np.clampMaxes[0] = true;
-        appended(manager->appendInt(np));
-    }
-    {
-        static const char* names[]  = { "Cabac", "Cavlc" };
-        static const char* labels[] = { "CABAC", "CAVLC" };
-        OP_StringParameter sp("Entropy");
-        sp.label = "Entropy Coding";
-        sp.page  = sourcePage;
-        sp.defaultValue = "Cabac";
-        appended(manager->appendMenu(sp, 2, names, labels));
-    }
-    {
         static const char* names[]  = { "Input1", "Input2" };
         static const char* labels[] = { "Input 1", "Input 2" };
         OP_StringParameter sp("Preview");
@@ -520,12 +503,52 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         appended(manager->appendFloat(np));
     }
     {
+        OP_NumericParameter np("Content");
+        np.label = "Content Source";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+    {
+        OP_NumericParameter np("Mosh");
+        np.label = "Mosh";
+        np.page  = moshPage;
+        np.defaultValues[0] = 0.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendFloat(np));
+    }
+    {
         OP_NumericParameter np("Reset");
         np.label = "Reset";
         np.page  = moshPage;
         appended(manager->appendPulse(np));
     }
 
+    const char* bitstreamPage = "Bitstream";
+    {
+        OP_NumericParameter np("Qp");
+        np.label = "QP";
+        np.page  = bitstreamPage;
+        np.defaultValues[0] = 23.0;
+        np.minValues[0] = 0.0;   np.maxValues[0] = 51.0;
+        np.minSliders[0] = 0.0;  np.maxSliders[0] = 51.0;
+        np.clampMins[0] = true;  np.clampMaxes[0] = true;
+        appended(manager->appendInt(np));
+    }
+    {
+        static const char* names[]  = { "Cabac", "Cavlc" };
+        static const char* labels[] = { "CABAC", "CAVLC" };
+        OP_StringParameter sp("Entropy");
+        sp.label = "Entropy Coding";
+        sp.page  = bitstreamPage;
+        sp.defaultValue = "Cabac";
+        appended(manager->appendMenu(sp, 2, names, labels));
+    }
     {
         OP_StringParameter sp("Version");
         sp.label = "Version";

@@ -49,8 +49,12 @@ __device__ __forceinline__ float4 sampleCanvas(const float4* c, int w, int h,
     return r;
 }
 
+template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void warpKernel(const float4* src, float4* dst, int w, int h,
-                           const float2* field, int bx, int by)
+                           const float2* field, int bx, int by,
+                           cudaSurfaceObject_t in1, int in1W, int in1H,
+                           cudaSurfaceObject_t in2, int in2W, int in2H,
+                           float content, float refresh)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -62,7 +66,32 @@ __global__ void warpKernel(const float4* src, float4* dst, int w, int h,
 
     // The vector points from this frame back to where the content came from, so adding it
     // reproduces the movement.
-    dst[(size_t)y * w + x] = sampleCanvas(src, w, h, (float)x + mv.x, (float)y + mv.y);
+    float4 c = sampleCanvas(src, w, h, (float)x + mv.x, (float)y + mv.y);
+
+    if (refresh > 0.0f)
+    {
+        // Feed the real picture back in. This is what a P-frame's residual does, and
+        // without it the warp has nothing correcting its error.
+        const int s1x = (in1W == w) ? x : (int)(((long long)x * in1W) / w);
+        const int s1y = (in1H == h) ? y : (int)(((long long)y * in1H) / h);
+        float4 real = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(in1, s1x, s1y));
+        if (content > 0.0f && in2)
+        {
+            const int s2x = (in2W == w) ? x : (int)(((long long)x * in2W) / w);
+            const int s2y = (in2H == h) ? y : (int)(((long long)y * in2H) / h);
+            const float4 b = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(in2, s2x, s2y));
+            real.x += (b.x - real.x) * content;
+            real.y += (b.y - real.y) * content;
+            real.z += (b.z - real.z) * content;
+            real.w += (b.w - real.w) * content;
+        }
+        c.x += (real.x - c.x) * refresh;
+        c.y += (real.y - c.y) * refresh;
+        c.z += (real.z - c.z) * refresh;
+        c.w += (real.w - c.w) * refresh;
+    }
+
+    dst[(size_t)y * w + x] = c;
 }
 
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
@@ -174,8 +203,13 @@ cudaError_t VectorPath::render(cudaSurfaceObject_t in1, int in1W, int in1H,
     else
     {
         const int write = 1 - myRead;
-        warpKernel<<<g, b, 0, stream>>>(myCanvas[myRead], myCanvas[write], W, H,
-                                        myField, blocksX(), blocksY());
+        const float moshAmt = (p.mosh < 0.0f) ? 0.0f : (p.mosh > 1.0f ? 1.0f : p.mosh);
+        // Squared so the interesting range is spread across the slider rather than
+        // crammed into its last tenth.
+        const float refresh = (1.0f - moshAmt) * (1.0f - moshAmt);
+        #define MOSH_WARP(PREC, SEM, WORD)                                                        { warpKernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(myCanvas[myRead],                           myCanvas[write], W, H, myField, blocksX(), blocksY(),                                  in1, in1W, in1H, in2, in2W, in2H, p.content, refresh); break; }
+        PIXIO_DISPATCH_FORMAT(fmt, MOSH_WARP)
+        #undef MOSH_WARP
         myRead = write;
     }
 

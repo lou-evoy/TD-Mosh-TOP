@@ -125,6 +125,59 @@ int main()
     for (int i = 1; i < 5; ++i)
         if (mx[i] < mx[i - 1] - 0.5 || my[i] > my[i - 1] + 0.5) monotonic = false;
     check(monotonic, "the field moves smoothly from one input to the other");
+    // The two complaints: at Mosh 0 the picture must be the input, and Content Source
+    // must actually arrive at input 2 rather than drifting into mush.
+    {
+        std::vector<uchar4> got((size_t)W * H);
+        auto readOut = [&]() {
+            cudaMemcpy2DFromArray(got.data(), W * 4, out.arr, 0, 0, W * 4, H,
+                                  cudaMemcpyDeviceToHost);
+        };
+        auto meanDiff = [&](const std::vector<uchar4>& ref) {
+            double sum = 0.0;
+            for (size_t k = 0; k < got.size(); ++k)
+                sum += abs((int)got[k].x - (int)ref[k].x)
+                     + abs((int)got[k].y - (int)ref[k].y)
+                     + abs((int)got[k].z - (int)ref[k].z);
+            return sum / (got.size() * 3.0);
+        };
+
+        auto drive = [&](float motion, float content, float mosh, int frames) {
+            VectorParams p;
+            p.source = motion; p.content = content; p.mosh = mosh; p.scale = 1.0f;
+            for (int f = 0; f < frames; ++f)
+            {
+                pattern(pa, f * 8, 0, 0);
+                pattern(pb, 0, f * 6, 128);
+                a.upload(pa); b.upload(pb);
+                p.reset = (f == 0);
+                vp.render(a.s, W, H, b.s, W, H, out.s, W, H, fmt, p, stream, &err);
+                cudaStreamSynchronize(stream);
+                vp.measure(true, p, stream, &err);
+                cudaStreamSynchronize(stream);
+            }
+        };
+
+        drive(0.0f, 0.0f, 0.0f, 12);
+        readOut();
+        const double dClean = meanDiff(pa);
+        printf("  mosh 0:               %.2f from input 1\n", dClean);
+        check(dClean < 2.0, "Mosh at 0 gives the input back, not a drifting picture");
+
+        drive(0.0f, 1.0f, 0.35f, 40);
+        readOut();
+        const double toB = meanDiff(pb), toA = meanDiff(pa);
+        printf("  content 1, mosh 0.35: %.2f from input 2, %.2f from input 1\n", toB, toA);
+        check(toB < toA, "Content Source 1 actually arrives at input 2");
+
+        drive(1.0f, 0.0f, 0.35f, 40);
+        readOut();
+        const double keepA = meanDiff(pa), notB = meanDiff(pb);
+        printf("  motion 1, content 0:  %.2f from input 1, %.2f from input 2\n", keepA, notB);
+        check(keepA < notB, "input 2's motion moves input 1's pixels without its colour");
+    }
+
+
 
     printf("\n%s (%d failure%s)\n", failures ? "CROSSFADE IS BROKEN" : "CROSSFADE SOUND",
            failures, failures == 1 ? "" : "s");

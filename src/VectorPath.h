@@ -11,12 +11,21 @@ namespace mosh {
 
 struct VectorParams
 {
-    // 0 takes input 1's motion, 1 takes input 2's, and anything between is the average
-    // of the two vector fields. Numbers blend, so this is a real crossfade rather than a
-    // choice between two streams.
-    float source = 0.0f;
-    float scale  = 1.0f;
-    bool  reset  = false;
+    // Whose motion drives the warp. The fields are averaged, so this is continuous.
+    float source  = 0.0f;
+
+    // Whose pixels are fed back in. Separate from source on purpose: motion from input 2
+    // over input 1's pixels is a different look from crossfading to input 2, and both are
+    // worth having.
+    float content = 0.0f;
+
+    // How far the picture may drift from what the inputs actually show. Motion
+    // compensation with no residual is lossy, so with nothing fed back the canvas
+    // degrades without bound. This is the correction, and at 0 there is no effect at all.
+    float mosh    = 0.0f;
+
+    float scale   = 1.0f;
+    bool  reset   = false;
 };
 
 // The Vector path. Motion is extracted as numbers and applied as displacement, so the

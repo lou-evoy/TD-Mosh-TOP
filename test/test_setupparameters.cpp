@@ -123,12 +123,14 @@ const Expect kExpected[] = {
     { "Path",           "menu",   "Source"  },
     { "Threading",      "menu",   "Source"  },
     { "Encodescale",    "menu",   "Source"  },
-    { "Qp",             "int",    "Source"  },
-    { "Entropy",        "menu",   "Source"  },
     { "Preview",        "menu",   "Source"  },
     { "Bypass",         "toggle", "Source"  },
     { "Motion",         "float",  "Mosh"    },
+    { "Content",        "float",  "Mosh"    },
+    { "Mosh",           "float",  "Mosh"    },
     { "Reset",          "pulse",  "Mosh"    },
+    { "Qp",             "int",    "Bitstream" },
+    { "Entropy",        "menu",   "Bitstream" },
     { "Version",        "string", "Version" },
 };
 
