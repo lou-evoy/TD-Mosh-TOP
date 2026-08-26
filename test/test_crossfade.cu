@@ -51,6 +51,23 @@ static void pattern(std::vector<uchar4>& px, int dx, int dy, int tint)
         }
 }
 
+// Smooth ramps so resampling is close to lossless, plus a coarse checker so motion
+// estimation has an edge to lock onto. Measuring tracking needs a pattern whose
+// resampling error is small, or the metric only reports resampling.
+static void smoothPattern(std::vector<uchar4>& px, int dx, int dy)
+{
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            const int sx = x - dx, sy = y - dy;
+            const int cx = ((sx / 32) + (sy / 32)) & 1;
+            px[(size_t)y * W + x] = make_uchar4(
+                (unsigned char)(60 + (sx & 511) * 120 / 511),
+                (unsigned char)(60 + (sy & 511) * 120 / 511),
+                (unsigned char)(cx ? 200 : 60), 255);
+        }
+}
+
 int main()
 {
     cuInit(0);
@@ -175,6 +192,62 @@ int main()
         const double keepA = meanDiff(pa), notB = meanDiff(pb);
         printf("  motion 1, content 0:  %.2f from input 1, %.2f from input 2\n", keepA, notB);
         check(keepA < notB, "input 2's motion moves input 1's pixels without its colour");
+    }
+
+
+    // With Mosh at 1 nothing is fed back, so the canvas is warped for ever with no
+    // correction. Block vectors describe pure translation exactly, so a purely
+    // translating source should still track closely: if it mushed out here the fault
+    // would be ours, not the method's.
+    {
+        std::vector<uchar4> got((size_t)W * H);
+        VectorParams p;
+        p.source = 0.0f; p.content = 0.0f; p.mosh = 1.0f; p.scale = 1.0f;
+
+        double first = 0.0, last = 0.0;
+        for (int f = 0; f < 40; ++f)
+        {
+            smoothPattern(pa, f * 4, 0);
+            smoothPattern(pb, 0, f * 4);
+            a.upload(pa); b.upload(pb);
+            p.reset = (f == 0);
+            vp.render(a.s, W, H, b.s, W, H, out.s, W, H, fmt, p, stream, &err);
+            cudaStreamSynchronize(stream);
+            vp.measure(true, p, stream, &err);
+            cudaStreamSynchronize(stream);
+
+            if (f == 3 || f == 39)
+            {
+                cudaMemcpy2DFromArray(got.data(), W * 4, out.arr, 0, 0, W * 4, H,
+                                      cudaMemcpyDeviceToHost);
+                // Compare 8x8 block averages, not pixels. The pattern carries per-pixel
+                // detail that bilinear resampling loses whether or not the motion is
+                // tracked, so a pixel metric measures resampling, not tracking.
+                double sum = 0.0; int n = 0;
+                for (int by = 0; by + 8 <= H; by += 8)
+                    for (int bx = 0; bx + 8 <= W; bx += 8)
+                    {
+                        double gr = 0, gg = 0, gb = 0, ar = 0, ag = 0, ab = 0;
+                        for (int y = by; y < by + 8; ++y)
+                            for (int x = bx; x < bx + 8; ++x)
+                            {
+                                const uchar4 g = got[(size_t)y * W + x];
+                                const uchar4 r = pa[(size_t)y * W + x];
+                                gr += g.x; gg += g.y; gb += g.z;
+                                ar += r.x; ag += r.y; ab += r.z;
+                            }
+                        sum += (fabs(gr - ar) + fabs(gg - ag) + fabs(gb - ab)) / 64.0;
+                        n += 3;
+                    }
+                const double mae = sum / n;
+                if (f == 3) first = mae; else last = mae;
+            }
+        }
+        printf("  mosh 1, pure translation: coarse error %.2f at frame 4, %.2f at frame 40\n",
+               first, last);
+        check(last < 40.0,
+              "with no correction a translating source still tracks: the drift is the "
+              "method being lossy, not the warp being wrong");
     }
 
 

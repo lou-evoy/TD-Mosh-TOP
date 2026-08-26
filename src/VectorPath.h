@@ -76,6 +76,8 @@ private:
     bool    mySeeded = false;
 
     float2* myField = nullptr;      // blended, in pixels
+    int     myMeasures = 0;
+    bool    myFieldValid = false;
     int64_t myFrames = 0;
 };
 

@@ -139,6 +139,8 @@ void VectorPath::close()
     myWidth = myHeight = 0;
     myRead = 0;
     mySeeded = false;
+    myMeasures = 0;
+    myFieldValid = false;
     myFrames = 0;
 }
 
@@ -191,7 +193,10 @@ cudaError_t VectorPath::render(cudaSurfaceObject_t in1, int in1W, int in1H,
     dim3 b(16, 16, 1);
     dim3 g((W + b.x - 1) / b.x, (H + b.y - 1) / b.y, 1);
 
-    if (!mySeeded || p.reset)
+    // Nothing is warped until a field has been measured against a real reference. The
+    // first measurement compares the frame against an empty reference buffer, which
+    // produces a meaningless field, and warping by it wrecks the canvas immediately.
+    if (!mySeeded || p.reset || !myFieldValid)
     {
         #define MOSH_SEED(PREC, SEM, WORD)                                            \
             { seedKernel<PREC, SEM, WORD><<<g, b, 0, stream>>>(in1, in1W, in1H,        \
@@ -241,6 +246,8 @@ bool VectorPath::measure(bool haveInput2, const VectorParams& p, cudaStream_t st
     cudaStreamSynchronize(stream);
 
     if (!myMotion[0].estimate(outError)) return false;
+    ++myMeasures;
+    myFieldValid = (myMeasures >= 2);
     const bool useB = haveInput2 && myMotion[1].isOpen();
     if (useB && !myMotion[1].estimate(outError)) return false;
 
