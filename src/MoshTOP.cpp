@@ -360,7 +360,8 @@ MoshTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
             if (wantStream1)
                 mosh::rgbaToNV12(myInput2Surface, myIn2W, myIn2H,
                                  myPipeline.stagingBuffer(1), myPipeline.stagingPitch(1),
-                                 encW, encH, fmt, myStream, &cudaError, colorTransfer);
+                                 encW, encH, fmt, myStream, &cudaError,
+                                 chosen, myIn1W, myIn1H, colorTransfer);
             myPipeline.setStream1Active(wantStream1);
             staged = true;
         }
@@ -562,9 +563,9 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
     {
         OP_NumericParameter np("Colortransfer");
         np.label = "Color Transfer";
-        np.help  = "How much of input 2's colour is allowed to cross over with its motion. "
-                   "At 0 input 2's motion moves input 1's pixels and the colour stays "
-                   "input 1's. Bitstream path only.";
+        np.help  = "How much of input 2's colour crosses over with its motion. At 0 input 2 "
+                   "is encoded carrying input 1's colour, so its motion moves input 1's "
+                   "pixels and the colour stays put. Bitstream path only.";
         np.page  = bitstreamPage;
         np.defaultValues[0] = 1.0;
         np.minValues[0] = 0.0;   np.maxValues[0] = 1.0;

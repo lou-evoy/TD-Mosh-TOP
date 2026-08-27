@@ -172,74 +172,92 @@ int main()
         check(r1.errors == 0, "the crossfade path leaves the bitstream untouched");
     }
 
-    // Color Transfer works by pulling a stream's chroma toward neutral before it is
-    // encoded, so its chroma residual is almost nothing and a splice moves the other
-    // picture's colour instead of correcting it. Test that mechanism directly: encode and
-    // decode one strongly coloured source at each setting and look at the chroma that
-    // comes back. Measuring the spliced look instead needs content whose residual is both
-    // large and steady, and two attempts at synthesising that measured the pattern rather
-    // than the feature.
+    // Color Transfer, measured over enough frames to see it compound. A single encode and
+    // decode cannot: the first version of this feature neutralised the chroma, which looks
+    // right for one frame, but a P-frame's intra macroblocks write chroma absolutely, so
+    // grey patches appear where motion estimation fails, become the reference, and the
+    // picture desaturates over time. Saturation across a long run is the measurement that
+    // catches that.
     {
-        Src img; img.make();
-        Src dec; dec.make();
-        std::vector<uchar4> src((size_t)W * H), got((size_t)W * H);
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x)
-            {
-                const int t = ((x >> 4) + (y >> 4)) & 1;
-                src[(size_t)y * W + x] = make_uchar4(t ? 230 : 40, 60, t ? 40 : 200, 255);
-            }
-        img.upload(src);
+        Src outImg; outImg.make();
+        std::vector<uchar4> ca((size_t)W * H), cb((size_t)W * H), got((size_t)W * H);
 
-        auto chromaAfter = [&](float scale, double* meanChroma, double* fromSource) {
-            NvEnc enc; NvDec d;
+        auto saturationRun = [&](float transfer, double* sat, double* towardB) {
+            Pipeline pipe;
+            pipe.setAsync(false);
             const char* e = nullptr;
-            if (!enc.open(ctx, cfg, &e)) return false;
-            if (!d.open(ctx, W, H, &e)) return false;
-            std::vector<uint8_t> header, bits;
-            enc.sequenceHeader(header, &e);
-            d.submit(header.data(), header.size(), &e);
-            for (int f = 0; f < 4; ++f)
+            if (!pipe.open(ctx, cfg, &e)) return false;
+            pipe.setStream1Active(true);
+
+            for (int f = 0; f < 60; ++f)
             {
-                mosh::rgbaToNV12(img.s, W, H, enc.inputBuffer(), enc.inputPitch(),
-                                 W, H, fmt, stream, &e, scale);
-                cudaStreamSynchronize(stream);
-                if (!enc.encode(false, bits, &e)) return false;
-                d.submit(bits.data(), bits.size(), &e);
-                cudaStreamSynchronize(stream);
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x)
+                    {
+                        const int t = (((x + f) >> 4) + (y >> 4)) & 1;
+                        ca[(size_t)y * W + x] = make_uchar4(t ? 235 : 165, 70, 45, 255);
+                        // Noisy and moving, like a webcam: plenty of macroblocks where
+                        // motion estimation gives up and codes intra instead.
+                        const int u = ((x >> 3) * 53 + ((y + f * 5) >> 3) * 97) & 255;
+                        cb[(size_t)y * W + x] =
+                            make_uchar4(40, 60 + u / 3, 190 - u / 4, 255);
+                    }
+                a.upload(ca); b.upload(cb);
+
+                MoshParams mp;
+                mp.holdFrames = 0;
+                mp.motion = 1.0f;
+                mp.frame = f;
+                pipe.setMosh(mp);
+
+                mosh::rgbaToNV12(a.s, W, H, pipe.stagingBuffer(0), pipe.stagingPitch(0),
+                                 W, H, fmt, stream, &e);
+                mosh::rgbaToNV12(b.s, W, H, pipe.stagingBuffer(1), pipe.stagingPitch(1),
+                                 W, H, fmt, stream, &e, a.s, W, H, transfer);
+                pipe.submit(stream, &e);
             }
-            if (!d.frame()) return false;
-            mosh::nv12ToRGBA(d.frame(), d.framePitch(), W, H, dec.s, W, H, fmt, stream, &e);
+
+            int pitch = 0;
+            const uint8_t* dec = pipe.output(&pitch);
+            if (!dec) return false;
+            mosh::nv12ToRGBA(dec, pitch, W, H, outImg.s, W, H, fmt, stream, &e);
             cudaStreamSynchronize(stream);
-            cudaMemcpy2DFromArray(got.data(), W * 4, dec.arr, 0, 0, W * 4, H,
+            cudaMemcpy2DFromArray(got.data(), W * 4, outImg.arr, 0, 0, W * 4, H,
                                   cudaMemcpyDeviceToHost);
 
-            double chroma = 0.0, diff = 0.0;
+            // Distance in chroma from each source, so it is clear which one the colour
+            // ended up resembling rather than merely how saturated it is.
+            double dA = 0.0, dB = 0.0;
             for (size_t k = 0; k < got.size(); ++k)
             {
                 const double r = got[k].x, g = got[k].y, bl = got[k].z;
                 const double Y = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
-                chroma += (fabs(r - Y) + fabs(bl - Y)) * 0.5;
+                const double cu = bl - Y, cv = r - Y;
 
-                const double sr = src[k].x, sg = src[k].y, sb = src[k].z;
-                const double sY = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
-                diff += (fabs((r - Y) - (sr - sY)) + fabs((bl - Y) - (sb - sY))) * 0.5;
+                const double ar = ca[k].x, ag = ca[k].y, ab = ca[k].z;
+                const double aY = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
+                dA += (fabs(cu - (ab - aY)) + fabs(cv - (ar - aY))) * 0.5;
+
+                const double br = cb[k].x, bg = cb[k].y, bb = cb[k].z;
+                const double bY = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
+                dB += (fabs(cu - (bb - bY)) + fabs(cv - (br - bY))) * 0.5;
             }
-            *meanChroma = chroma / got.size();
-            *fromSource = diff / got.size();
+            *sat = dA / got.size();
+            *towardB = dB / got.size();
             return true;
         };
 
-        double c1 = 0, d1 = 0, c0 = 0, d0 = 0;
-        if (chromaAfter(1.0f, &c1, &d1) && chromaAfter(0.0f, &c0, &d0))
+        double s0 = 0, d0 = 0, s1 = 0, d1 = 0;
+        if (saturationRun(0.0f, &s0, &d0) && saturationRun(1.0f, &s1, &d1))
         {
-            printf("  transfer 1: decoded chroma %.1f, %.1f from the source's chroma\n", c1, d1);
-            printf("  transfer 0: decoded chroma %.1f, %.1f from the source's chroma\n", c0, d0);
-            check(d1 < 6.0, "at 1 the stream carries the source's chroma through");
-            check(c0 < 3.0, "at 0 the stream is encoded with no chroma to carry");
-            check(c0 < c1 * 0.1, "the slider really does remove the chroma, not just dim it");
+            printf("  transfer 0: %.1f from input 1's chroma, %.1f from input 2's\n", s0, d0);
+            printf("  transfer 1: %.1f from input 1's chroma, %.1f from input 2's\n", s1, d1);
+            check(s0 < d0,
+                  "at 0 the colour stays nearer input 1 over sixty spliced frames");
+            check(s0 < s1, "turning it down keeps the colour nearer input 1");
+            check(d1 < d0, "turning it up lets the colour move toward input 2");
         }
-        else check(false, "the chroma runs completed");
+        else check(false, "the saturation runs completed");
     }
 
 
