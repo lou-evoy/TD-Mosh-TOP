@@ -6,7 +6,7 @@ Two video inputs are encoded on the GPU, the resulting bitstream or motion vecto
 field is manipulated, and the result is decoded back to a texture. Broken output is
 the point.
 
-Requires an NVIDIA GPU (Turing or newer), TouchDesigner 2025.33070, and a driver
+Requires an NVIDIA GPU (Turing or newer), TouchDesigner 2025.33230 or newer (built against the 2025.33500 SDK), and a driver
 supporting NVENC API 13.0.
 
 ## Status

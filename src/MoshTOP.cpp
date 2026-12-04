@@ -6,7 +6,7 @@
 #include <cstring>
 #include <algorithm>
 
-static const char* kVersion = "0.2.0";
+static const char* kVersion = "0.3.0";
 
 extern "C"
 {
@@ -18,6 +18,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
         return;
 
     info->executeMode = TOP_ExecuteMode::CUDA;
+    info->customOPInfo.supportedOS = OP_OperatingSystemFlagBits::Windows;
 
     info->customOPInfo.opType->setString("Mosh");
     info->customOPInfo.opLabel->setString("Mosh");
@@ -29,7 +30,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 2;
 
     info->customOPInfo.majorVersion = 0;
-    info->customOPInfo.minorVersion = 2;
+    info->customOPInfo.minorVersion = 3;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
