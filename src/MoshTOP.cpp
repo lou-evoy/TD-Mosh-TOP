@@ -6,7 +6,7 @@
 #include <cstring>
 #include <algorithm>
 
-static const char* kVersion = "0.3.0";
+static const char* kVersion = "0.4.0";
 
 extern "C"
 {
@@ -30,7 +30,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 2;
 
     info->customOPInfo.majorVersion = 0;
-    info->customOPInfo.minorVersion = 3;
+    info->customOPInfo.minorVersion = 4;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
@@ -594,12 +594,5 @@ MoshTOP::setupParameters(OP_ParameterManager* manager, void*)
         sp.page  = bitstreamPage;
         sp.defaultValue = "Cabac";
         appended(manager->appendMenu(sp, 2, names, labels));
-    }
-    {
-        OP_StringParameter sp("Version");
-        sp.label = "Version";
-        sp.page  = "Version";
-        sp.defaultValue = kVersion;
-        appended(manager->appendString(sp));
     }
 }

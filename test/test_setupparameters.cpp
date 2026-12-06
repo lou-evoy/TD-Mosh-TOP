@@ -135,7 +135,6 @@ const Expect kExpected[] = {
     { "Colortransfer",  "float",  "Bitstream" },
     { "Qp",             "int",    "Bitstream" },
     { "Entropy",        "menu",   "Bitstream" },
-    { "Version",        "string", "Version" },
 };
 
 const int kNumExpected = (int)(sizeof(kExpected) / sizeof(kExpected[0]));
@@ -271,7 +270,7 @@ int main()
     {
         int missing = 0;
         for (const auto& p : mgr.pars)
-            if (p.name != "Version" && p.help.empty())
+            if (p.help.empty())
             {
                 printf("       %s has no help text\n", p.name.c_str());
                 ++missing;
